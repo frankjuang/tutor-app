@@ -1,1 +1,10 @@
+# Apps Script（含金鑰）
 *.gs
+
+# 備份與匯出的資料（含學生資料）
+*.json
+*.xlsx
+*.csv
+
+# 對話產出的預覽檔
+Claude outputs/
