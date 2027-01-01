@@ -9,6 +9,7 @@
 <meta name="apple-mobile-web-app-title" content="家教手帳">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <style>
 :root{--bg:#f7f3e9;--card:#fffdf7;--ink:#26302b;--sub:#6b746c;--line:#e2dccb;--main:#24523f;--on:#fff;--warn:#b5520f;color-scheme:light dark}
 @media(prefers-color-scheme:dark){:root{--bg:#161b18;--card:#202723;--ink:#ece9df;--sub:#a3aca4;--line:#343d37;--main:#8cc7a8;--on:#12221a;--warn:#f2a05e}}
@@ -59,6 +60,16 @@ fieldset{border:1px solid var(--line);border-radius:12px;margin:0 0 12px;padding
 .head select{font-size:16px;min-height:40px;padding:6px 8px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink)}
 .scroll{max-height:min(400px,60vh);overflow-y:auto;scrollbar-width:thin;border-bottom:1px solid var(--line)}
 .scroll .card:last-child{margin-bottom:0}
+.cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px;text-align:center}
+.cal span.sub{font-size:13px;padding:4px 0}
+.cal button{border:0;background:none;border-radius:10px;min-height:48px;padding:4px 0;display:flex;flex-direction:column;align-items:center;gap:4px}
+.cal .has{background:var(--bg);font-weight:700}
+.cal .today{box-shadow:inset 0 0 0 2px var(--main)}
+.cal .sel{background:var(--main);color:var(--on)}
+.marks{display:flex;gap:3px;align-items:center;min-height:10px;font-size:11px;line-height:1}
+.marks i{width:9px;height:9px;border-radius:50%;border:2px solid var(--c);background:var(--c)}
+.marks i.done{background:transparent}
+.sel .marks:not(:empty){background:var(--card);color:var(--ink);border-radius:8px;padding:2px 4px}
 #toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;z-index:9;width:max-content;max-width:90vw}
 </style>
 </head>
@@ -91,6 +102,7 @@ let db = VIEW ? { students: [], lessons: [], payments: [] } : load('db', { stude
 let dirty = VIEW ? {} : load('dirty', {});
 let cfg = VIEW ? { url: '', key: '' } : load('cfg', { url: '', key: '' });
 let tab = 'home', detail = null, filter = '';
+let calMonth = '', calDay = ''; // 首頁月曆：顯示的月份、點選的日期
 const month = { lessons: '', viewLessons: '', viewPays: '' }; // 各清單選的年月，空白＝全部
 let syncing = false, again = false, syncError = '';
 let onSubmit = null, onDelete = null, onInput = null;
@@ -156,7 +168,7 @@ const due = l => l.rate * need(l);
 const isUnpaid = l => l.status === DONE && !get('payments', l.paymentId) && need(l) > 0;
 const unpaidOf = id => lessonsOf(id).filter(isUnpaid);
 
-function tag(l) {
+function tag(l, cash = true) {
   const p = get('payments', l.paymentId), a = book(l.studentId).at[l.id];
   if (l.status === DONE && p) return `<span>已繳 ${inPay(p).findIndex(x => x.id === l.id) + 1}/${p.count}</span>`;
   if (!a) return '';
@@ -164,7 +176,7 @@ function tag(l) {
   const plan = l.status === PLAN;
   if (!a.need) return `<span>${plan ? '已預繳・上完剩' : '已繳・剩'} ${hr(a.rest)} 小時</span>`;
   const part = a.from.length ? `（時數不足 ${hr(a.need)} 小時）` : '';
-  return plan ? `<span class="${part ? 'warn' : 'sub'}">待繳${part}</span>` : `<span class="warn">未繳 ${money(due(l))}${part}</span>`;
+  return plan ? `<span class="${part ? 'warn' : 'sub'}">待繳${part}</span>` : `<span class="warn">未繳${cash ? ' ' + money(due(l)) : ''}${part}</span>`;
 }
 
 function normalize(r) {
@@ -240,10 +252,10 @@ function toast(m) {
 const btn = (act, id, text, cls = '') => `<button type="button" class="btn ${cls}" data-act="${act}" data-id="${esc(id)}">${text}</button>`;
 const dot = s => `<i class="dot" style="background:${esc(s?.color || '#888')}"></i>`;
 const empty = t => `<p class="sub">${t}</p>`;
-function lessonCard(l) {
+function lessonCard(l, cash = true) {
   const s = stu(l.studentId);
   return `<div class="card row">${dot(s)}<button class="open grow" data-act="lesson" data-id="${esc(l.id)}">
-    <b>${esc(s?.name || '未知學生')}</b> ${tag(l)}
+    <b>${esc(s?.name || '未知學生')}</b> ${tag(l, cash)}
     <div class="sub">${fmt(l.date)} ${esc(l.time)}・${l.hours} 小時${l.progress ? '<br>' + esc(l.progress) : ''}</div>
     </button>${l.status === PLAN ? btn('finish', l.id, '完成') : ''}</div>`;
 }
@@ -270,19 +282,35 @@ const allDebt = () => sum(live('lessons').filter(isUnpaid), due);
 
 // ---------- 畫面 ----------
 function viewHome() {
-  const t = today(), end = addDays(t, 7), month = t.slice(0, 7);
+  const t = today(), end = addDays(t, 7);
   const plans = live('lessons').filter(l => l.status === PLAN).sort(byDate);
   const late = plans.filter(l => l.date < t), soon = plans.filter(l => l.date > t && l.date <= end);
   const now = live('lessons').filter(l => l.date === t).sort(byDate);
   const owe = live('students').filter(s => unpaidOf(s.id).length);
-  return `<div class="stats">
-    ${stat('本月收入', money(sum(live('payments').filter(p => p.date.startsWith(month)), p => p.amount)))}
-    ${stat('未繳總額', money(allDebt()), owe.length ? 'warn' : '')}</div>
-    <div class="btns">${btn('newLesson', '', '＋ 新增課程')}${btn('newPayment', '', '＋ 收款', 'ghost')}</div>
-    ${late.length ? '<h2 class="warn">過期未完成</h2>' + late.map(lessonCard).join('') : ''}
-    <h2>今天 ${fmt(t)}</h2>${now.map(lessonCard).join('') || empty('今天沒有課')}
-    <h2>未來 7 天</h2>${soon.map(lessonCard).join('') || empty('沒有預約的課程')}
-    ${owe.length ? '<h2>待收款</h2>' + owe.map(s => studentCard(s, `${unpaidOf(s.id).length} 堂未繳（${hr(owedHours(s.id))} 小時）・<span class="warn">${money(debt(s.id))}</span>`, btn('newPayment', s.id, '收款'))).join('') : ''}`;
+  return `<div class="btns">${btn('newLesson', '', '＋ 新增課程')}${btn('newPayment', '', '＋ 收款', 'ghost')}</div>
+    ${late.length ? '<h2 class="warn">過期未完成</h2>' + late.map(homeCard).join('') : ''}
+    <h2>今天 ${fmt(t)}</h2>${now.map(homeCard).join('') || empty('今天沒有課')}
+    <h2>未來 7 天</h2>${soon.map(homeCard).join('') || empty('沒有預約的課程')}
+    ${owe.length ? '<h2>待收款</h2>' + owe.map(s => studentCard(s, `${unpaidOf(s.id).length} 堂未繳（${hr(owedHours(s.id))} 小時）`, btn('newPayment', s.id, '收款'))).join('') : ''}
+    ${calendar()}`;
+}
+const homeCard = l => lessonCard(l, false); // 首頁不顯示金額
+function calendar() {
+  const m = calMonth || today().slice(0, 7), [y, mo] = m.split('-').map(Number);
+  const first = new Date(y, mo - 1, 1).getDay(), days = new Date(y, mo, 0).getDate();
+  const byDay = {};
+  for (const l of live('lessons').filter(l => l.date.startsWith(m)).sort(byDate)) (byDay[l.date] ||= []).push(l);
+  const cells = Array.from({ length: days }, (_, i) => {
+    const d = `${m}-${pad(i + 1)}`, ls = byDay[d] || [];
+    const marks = ls.slice(0, ls.length > 3 ? 2 : 3).map(l => `<i class="${l.status === DONE ? 'done' : ''}" style="--c:${esc(stu(l.studentId)?.color || '#888')}"></i>`).join('') + (ls.length > 3 ? `+${ls.length - 2}` : '');
+    return `<button type="button" data-act="calDay" data-id="${d}" class="${ls.length ? 'has' : ''}${d === today() ? ' today' : ''}${d === calDay ? ' sel' : ''}" aria-pressed="${d === calDay}" aria-label="${mo}月${i + 1}日，${ls.length ? ls.length + ' 堂課' : '沒有課'}">${i + 1}<span class="marks">${marks}</span></button>`;
+  });
+  const people = [...new Set(Object.values(byDay).flat().map(l => l.studentId))].map(stu).filter(Boolean);
+  const picked = calDay.startsWith(m) ? byDay[calDay] || [] : null;
+  return `<div class="head"><h2>${y}年${mo}月</h2><div class="row">${btn('calMove', -1, '‹ 上個月', 'ghost')}${btn('calMove', 1, '下個月 ›', 'ghost')}</div></div>
+    <div class="card"><div class="cal">${[...'日一二三四五六'].map(w => `<span class="sub">${w}</span>`).join('')}${'<span></span>'.repeat(first)}${cells.join('')}</div>
+    <p class="sub" style="margin:10px 0 0">● 預約　○ 已完成${people.map(s => `　<span style="white-space:nowrap"><i class="dot" style="display:inline-block;width:10px;height:10px;background:${esc(s.color || '#888')}"></i> ${esc(s.name)}</span>`).join(' ')}</p></div>
+    ${picked ? `<h2>${fmt(calDay)}</h2>${picked.map(homeCard).join('') || empty('這天沒有課')}<div class="btns">${btn('newLessonOn', calDay, '＋ 這天新增課程', 'ghost')}</div>` : ''}`;
 }
 function studentInfo(s) {
   const n = credit(s.id), d = debt(s.id);
@@ -305,7 +333,7 @@ function viewStudent(s) {
     <div class="stats">${stat(`未繳${d ? `（${hr(owedHours(s.id))} 小時）` : ''}`, money(d), d ? 'warn' : '')}${stat('預收剩餘', credit(s.id) || '無')}</div>
     <div class="btns">${btn('newLesson', s.id, '＋ 課程')}${btn('newPayment', s.id, '＋ 收款')}</div>
     <h2>繳費紀錄</h2>${paysOf(s.id).reverse().map(p => payLine(p)).join('') || empty('還沒有繳費紀錄')}
-    <h2>課程紀錄</h2>${lessonsOf(s.id).reverse().map(lessonCard).join('') || empty('還沒有課程')}`;
+    <h2>課程紀錄</h2>${lessonsOf(s.id).reverse().map(l => lessonCard(l)).join('') || empty('還沒有課程')}`;
 }
 function viewLessons() {
   if (filter && !stu(filter)) filter = '';
@@ -314,8 +342,8 @@ function viewLessons() {
   return `<div class="btns">${btn('newLesson', filter, '＋ 新增課程')}</div>
     <div class="two" style="margin-top:14px"><label>學生<select data-sel="filter"><option value="">全部學生</option>${options(live('students'), filter)}</select></label>
     <label>年月${monthPick('lessons', live('lessons'))}</label></div>
-    <h2>預約（${plans.length}）</h2>${plans.length ? scroller('預約的課程', plans.map(lessonCard).join('')) : empty('沒有預約的課程')}
-    <h2>已完成（${done.length}）</h2>${done.length ? scroller('已完成的課程', done.map(lessonCard).join('')) : empty('沒有已完成的課程')}`;
+    <h2>預約（${plans.length}）</h2>${plans.length ? scroller('預約的課程', plans.map(l => lessonCard(l)).join('')) : empty('沒有預約的課程')}
+    <h2>已完成（${done.length}）</h2>${done.length ? scroller('已完成的課程', done.map(l => lessonCard(l)).join('')) : empty('沒有已完成的課程')}`;
 }
 function viewStats() {
   const years = [...new Set([year, today().slice(0, 4), ...[...live('payments'), ...live('lessons')].map(r => r.date.slice(0, 4))])].filter(Boolean).sort().reverse();
@@ -451,12 +479,12 @@ function studentForm(id) {
 
 const payOptions = (sid, cur) => `<option value="">${mode(stu(sid)) === HOURS || paysOf(sid).some(byHour) ? '依時數自動計算' : '未繳'}</option>` + paysOf(sid).filter(p => left(p) > 0 || p.id === cur)
   .map(p => `<option value="${esc(p.id)}"${p.id === cur ? ' selected' : ''}>${fmt(p.date)} ${money(p.amount)}（已上 ${inPay(p).length}/${p.count}）</option>`).join('');
-function lessonForm(id, sid) {
+function lessonForm(id, sid, day = today()) {
   const old = get('lessons', id);
   const list = active();
   if (!old && !list.length) { toast('請先新增學生'); return; }
   const first = stu(sid) || list[0];
-  const l = old || { studentId: first.id, date: today(), time: '19:00', hours: first.hours || 1, rate: first.rate, status: PLAN, progress: '' };
+  const l = old || { studentId: first.id, date: day, time: '19:00', hours: first.hours || 1, rate: first.rate, status: day < today() ? DONE : PLAN, progress: '' };
   const wasDone = old?.status === DONE;
   const people = old ? [stu(old.studentId) || { id: old.studentId, name: '未知學生' }] : list.includes(first) ? list : [first, ...list];
   let statusTouched = false;
@@ -676,6 +704,9 @@ const ACTS = {
   newStudent() { studentForm(); },
   editStudent(id) { studentForm(id); },
   newLesson(id) { lessonForm(undefined, id); },
+  newLessonOn(d) { lessonForm(undefined, '', d); },
+  calDay(d) { calDay = calDay === d ? '' : d; render(); },
+  calMove(n) { const [y, m] = (calMonth || today().slice(0, 7)).split('-').map(Number); calMonth = iso(new Date(y, m - 1 + +n, 1)).slice(0, 7); calDay = ''; render(); },
   lesson(id) { lessonForm(id); },
   finish(id) { finishForm(id); },
   newPayment(id) { paymentForm(undefined, id); },
@@ -728,6 +759,7 @@ const refresh = () => { if (!document.hidden && Date.now() - (refresh.at || 0) >
 document.addEventListener('visibilitychange', refresh);
 addEventListener('focus', refresh);
 addEventListener('hashchange', () => location.reload());
+if (VIEW) $('link[rel=manifest]').remove(); // 學生加到主畫面時保留專屬連結，不會開到老師的首頁
 if (!VIEW && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 render();
 sync();
