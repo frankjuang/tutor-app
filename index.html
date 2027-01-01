@@ -90,7 +90,7 @@ const pad = n => String(n).padStart(2, '0');
 const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const today = () => iso(new Date());
 const addDays = (s, n) => { const d = new Date(s + 'T12:00'); d.setDate(d.getDate() + n); return iso(d); };
-const md = s => { const p = s.split('-'); return `${+p[1]}/${+p[2]}`; };
+const md = s => { const p = s.split('-'); return `${p[0] === today().slice(0, 4) ? '' : p[0] + '/'}${+p[1]}/${+p[2]}`; };
 const fmt = s => !s ? '日期未填' : `${md(s)}（週${'日一二三四五六'[new Date(s + 'T12:00').getDay()]}）`;
 const sum = (a, f) => a.reduce((n, x) => n + f(x), 0);
 const byDate = (a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || ''));
@@ -106,25 +106,70 @@ const fee = l => l.rate * l.hours;
 const inPay = p => live('lessons').filter(l => l.paymentId === p.id).sort(byDate);
 const left = p => Math.max(0, p.count - inPay(p).length);
 const openPkg = id => paysOf(id).find(p => left(p) > 0);
-const isUnpaid = l => l.status === DONE && !get('payments', l.paymentId);
+const SINGLE = '單堂', PACK = '多堂', HOURS = '時數';
+const mode = s => s?.billing || SINGLE;
+const byHour = p => p?.unit === HOURS;
+const r2 = n => Math.round(n * 1e4) / 1e4;
+const hr = n => +n.toFixed(2);
+
+// 依日期先後計算每堂由哪筆付款支付。已完成的先扣，剩下的額度再預排給預約課程。
+let books = {};
+function book(id) {
+  if (books[id]) return books[id];
+  const pays = paysOf(id), pool = pays.filter(byHour).map(p => ({ p, rest: p.hours }));
+  const b = { at: {}, used: {}, hours: 0, packs: 0 };
+  const draw = l => {
+    let need = l.hours;
+    const from = [];
+    for (const x of pool) {
+      const n = Math.min(need, x.rest);
+      if (n <= 0) continue;
+      x.rest = r2(x.rest - n); need = r2(need - n); from.push(x.p);
+    }
+    b.at[l.id] = { need, from, rest: r2(sum(pool, x => x.rest)) };
+  };
+  const ls = lessonsOf(id);
+  ls.filter(l => l.status === DONE && !get('payments', l.paymentId)).forEach(draw);
+  for (const x of pool) b.used[x.p.id] = r2(x.p.hours - x.rest);
+  b.hours = r2(sum(pool, x => x.rest));
+  const slots = pays.filter(p => left(p) > 0).flatMap(p => Array.from({ length: left(p) }, (_, i) => ({ p, n: inPay(p).length + i + 1 })));
+  b.packs = slots.length;
+  for (const l of ls.filter(l => l.status === PLAN)) {
+    const slot = slots.shift();
+    if (slot) b.at[l.id] = { need: 0, slot }; else draw(l);
+  }
+  return books[id] = b;
+}
+const need = l => book(l.studentId).at[l.id]?.need || 0;
+const due = l => l.rate * need(l);
+const isUnpaid = l => l.status === DONE && !get('payments', l.paymentId) && need(l) > 0;
 const unpaidOf = id => lessonsOf(id).filter(isUnpaid);
 
 function tag(l) {
-  if (l.status !== DONE) return '';
-  const p = get('payments', l.paymentId);
-  if (!p) return `<span class="warn">未繳 ${money(fee(l))}</span>`;
-  return `<span>${inPay(p).findIndex(x => x.id === l.id) + 1}/${p.count}</span>`;
+  const p = get('payments', l.paymentId), a = book(l.studentId).at[l.id];
+  if (l.status === DONE && p) return `<span>已繳 ${inPay(p).findIndex(x => x.id === l.id) + 1}/${p.count}</span>`;
+  if (!a) return '';
+  if (a.slot) return `<span>已預繳 ${a.slot.n}/${a.slot.p.count}</span>`;
+  const plan = l.status === PLAN;
+  if (!a.need) return `<span>${plan ? '已預繳・上完剩' : '已繳・剩'} ${hr(a.rest)} 小時</span>`;
+  const part = a.from.length ? `（時數不足 ${hr(a.need)} 小時）` : '';
+  return plan ? `<span class="${part ? 'warn' : 'sub'}">待繳${part}</span>` : `<span class="warn">未繳 ${money(due(l))}${part}</span>`;
 }
 
 function normalize(r) {
   const o = { ...r };
-  ['rate', 'hours', 'count', 'amount', 'updated', 'deleted', 'archived'].forEach(k => { if (k in o) o[k] = Number(o[k]) || 0; });
+  // 試算表若把日期、時間轉成日期格式，換回本地時間
+  for (const k of ['date', 'time']) if (/^\d{4}-\d\d-\d\dT.*Z$/.test(o[k])) {
+    const d = new Date(o[k]);
+    o[k] = k === 'date' ? iso(d) : `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  ['rate', 'hours', 'packSize', 'count', 'amount', 'updated', 'deleted', 'archived'].forEach(k => { if (k in o) o[k] = Number(o[k]) || 0; });
   const m = String(o.date || '').match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
   if (m) o.date = `${m[1]}-${pad(+m[2])}-${pad(+m[3])}`;
   else if ('date' in o) o.date = '';
   return o;
 }
-function persist() { store('db', db); store('dirty', dirty); }
+function persist() { books = {}; store('db', db); store('dirty', dirty); }
 function save(t, fields) {
   const old = db[t].find(r => r.id === fields.id);
   const r = normalize({ ...old, ...fields, id: fields.id || crypto.randomUUID(), updated: Math.max(Date.now(), (old?.updated || 0) + 1) });
@@ -171,11 +216,12 @@ function status() {
   const n = Object.keys(dirty).length;
   $('#status').textContent = !cfg.url ? '設定同步' : syncing ? '同步中…' : !navigator.onLine ? `離線，待傳 ${n} 筆` : syncError ? '同步失敗' : n ? `待傳 ${n} 筆` : '已同步';
 }
+const toastEl = $('#toast');
 function toast(m) {
-  const t = $('#toast');
-  t.textContent = m; t.hidden = false;
+  ($('#dlg').open ? $('#dlg') : document.body).append(toastEl); // 表單開啟時要放在表單裡才看得到
+  toastEl.textContent = m; toastEl.hidden = false;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { t.hidden = true; }, 3500);
+  toast.timer = setTimeout(() => { toastEl.hidden = true; }, 3500);
 }
 
 const btn = (act, id, text, cls = '') => `<button type="button" class="btn ${cls}" data-act="${act}" data-id="${esc(id)}">${text}</button>`;
@@ -194,11 +240,12 @@ function studentCard(s, info, action = '') {
     </button>${action}</div>`;
 }
 const payLine = (p, name = '') => `<button class="line" data-act="payment" data-id="${esc(p.id)}">
-    <span>${name ? esc(name) + '・' : ''}${fmt(p.date)}<br><span class="sub">已上 ${inPay(p).length}/${p.count} 堂${p.note ? '・' + esc(p.note) : ''}</span></span><b>${money(p.amount)}</b></button>`;
+    <span>${name ? esc(name) + '・' : ''}${fmt(p.date)}<br><span class="sub">${byHour(p) ? `已扣 ${hr(book(p.studentId).used[p.id] || 0)}/${hr(p.hours)} 小時` : `已上 ${inPay(p).length}/${p.count} 堂`}${p.note ? '・' + esc(p.note) : ''}</span></span><b>${money(p.amount)}</b></button>`;
 const stat = (label, value, cls = '') => `<div class="card"><div class="sub">${label}</div><div class="num ${cls}">${value}</div></div>`;
-const debt = id => sum(unpaidOf(id), fee);
-const prepaid = id => sum(paysOf(id), left);
-const allDebt = () => sum(live('lessons').filter(isUnpaid), fee);
+const debt = id => sum(unpaidOf(id), due);
+const owedHours = id => r2(sum(unpaidOf(id), need));
+const credit = id => { const b = book(id); return [b.packs && `${b.packs} 堂`, b.hours && `${hr(b.hours)} 小時`].filter(Boolean).join('＋'); };
+const allDebt = () => sum(live('lessons').filter(isUnpaid), due);
 
 // ---------- 畫面 ----------
 function viewHome() {
@@ -214,11 +261,11 @@ function viewHome() {
     ${late.length ? '<h2 class="warn">過期未完成</h2>' + late.map(lessonCard).join('') : ''}
     <h2>今天 ${fmt(t)}</h2>${now.map(lessonCard).join('') || empty('今天沒有課')}
     <h2>未來 7 天</h2>${soon.map(lessonCard).join('') || empty('沒有預約的課程')}
-    ${owe.length ? '<h2>待收款</h2>' + owe.map(s => studentCard(s, `${unpaidOf(s.id).length} 堂未繳・<span class="warn">${money(debt(s.id))}</span>`, btn('newPayment', s.id, '收款'))).join('') : ''}`;
+    ${owe.length ? '<h2>待收款</h2>' + owe.map(s => studentCard(s, `${unpaidOf(s.id).length} 堂未繳（${hr(owedHours(s.id))} 小時）・<span class="warn">${money(debt(s.id))}</span>`, btn('newPayment', s.id, '收款'))).join('') : ''}`;
 }
 function studentInfo(s) {
-  const n = prepaid(s.id), d = debt(s.id);
-  return `時薪 ${money(s.rate)}${n ? `・預收剩 ${n} 堂` : ''}${d ? `・<span class="warn">未繳 ${money(d)}</span>` : ''}`;
+  const n = credit(s.id), d = debt(s.id);
+  return `${mode(s)}付款・時薪 ${money(s.rate)}${n ? `・預收剩 ${n}` : ''}${d ? `・<span class="warn">未繳 ${money(d)}</span>` : ''}`;
 }
 function viewStudents() {
   const s = detail && stu(detail);
@@ -232,8 +279,8 @@ function viewStudents() {
 function viewStudent(s) {
   const d = debt(s.id);
   return `<div class="btns">${btn('back', '', '‹ 返回', 'ghost')}${btn('editStudent', s.id, '編輯', 'ghost')}</div>
-    <h2>${esc(s.name)}</h2><p class="sub">時薪 ${money(s.rate)}・每堂預設 ${s.hours || 1} 小時${s.note ? '<br>' + esc(s.note) : ''}</p>
-    <div class="stats">${stat('未繳', money(d), d ? 'warn' : '')}${stat('預收剩餘', prepaid(s.id) + ' 堂')}</div>
+    <h2>${esc(s.name)}</h2><p class="sub">${mode(s)}付款・時薪 ${money(s.rate)}・每堂預設 ${s.hours || 1} 小時${s.note ? '<br>' + esc(s.note) : ''}</p>
+    <div class="stats">${stat(`未繳${d ? `（${hr(owedHours(s.id))} 小時）` : ''}`, money(d), d ? 'warn' : '')}${stat('預收剩餘', credit(s.id) || '無')}</div>
     <div class="btns">${btn('newLesson', s.id, '＋ 課程')}${btn('newPayment', s.id, '＋ 收款')}</div>
     <h2>繳費紀錄</h2>${paysOf(s.id).reverse().map(p => payLine(p)).join('') || empty('還沒有繳費紀錄')}
     <h2>課程紀錄</h2>${lessonsOf(s.id).reverse().map(lessonCard).join('') || empty('還沒有課程')}`;
@@ -266,7 +313,8 @@ function viewStats() {
 function render() {
   const views = { home: ['家教手帳', viewHome], students: ['學生', viewStudents], lessons: ['課程', viewLessons], stats: ['總覽', viewStats] };
   $('#title').textContent = views[tab][0];
-  $('#main').innerHTML = views[tab][1]();
+  const html = views[tab][1]();
+  if (html !== render.last) $('#main').innerHTML = render.last = html; // 沒變就不重畫，避免同步時打斷點按
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.id === tab));
   status();
 }
@@ -282,22 +330,31 @@ function openForm(title, body, { submit, remove = null, change = null, ok = '儲
   if (!$('#dlg').open) $('#dlg').showModal();
   $('#dlg').scrollTop = 0;
 }
-const closeForm = () => $('#dlg').close();
+const closeForm = () => { $('#dlg').close(); document.body.append(toastEl); };
+const DATE = 'type="date" min="2000-01-01" max="2099-12-31" required';
 
+function packHint() {
+  const m = field('billing').value;
+  $('#packBox').hidden = m === SINGLE;
+  $('#packLabel').textContent = m === HOURS ? '通常一次付幾小時' : '通常一次付幾堂';
+}
 function studentForm(id) {
   const s = stu(id) || { name: '', rate: '', hours: 1, color: COLORS[live('students').length % COLORS.length] };
   openForm(id ? '編輯學生' : '新增學生', `
     ${input('姓名', 'name', s.name, 'required')}
     <div class="two">${input('時薪', 'rate', s.rate, 'type="number" inputmode="decimal" min="0" step="any" required')}
     ${input('每堂預設時數', 'hours', s.hours || 1, 'type="number" inputmode="decimal" min="0.01" step="any" required')}</div>
+    <label>付款方式<select name="billing">${[[SINGLE, '單堂付款'], [PACK, '一次付多堂（例：3 堂）'], [HOURS, '依時數（可累計或預付，上課扣時數）']].map(([v, t]) => `<option value="${v}"${v === mode(s) ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
+    <div id="packBox"><label><span id="packLabel"></span><input name="packSize" type="number" inputmode="decimal" min="0" step="any" value="${esc(s.packSize || '')}" placeholder="可不填"></label></div>
     ${input('顏色', 'color', s.color || COLORS[0], 'type="color"')}
     <label>備註<textarea name="note" rows="2">${esc(s.note)}</textarea></label>
     ${id ? `<label class="check"><input type="checkbox" name="archived" ${s.archived ? 'checked' : ''}>封存（不再出現在新增選單）</label>` : ''}
     ${id ? '<p class="sub">修改時薪只影響之後新增的課程。</p>' : ''}`, {
+    change: packHint,
     submit(f) {
       const name = f.name.trim();
       if (!name) { toast('請輸入姓名'); return false; }
-      save('students', { id, name, rate: f.rate, hours: f.hours, color: f.color, note: f.note.trim(), archived: f.archived ? 1 : 0 });
+      save('students', { id, name, rate: f.rate, hours: f.hours, billing: f.billing, packSize: f.packSize, color: f.color, note: f.note.trim(), archived: f.archived ? 1 : 0 });
     },
     remove: id && (() => {
       if (lessonsOf(id).length || paysOf(id).length) { toast('已有課程或繳費紀錄，請改用封存'); return false; }
@@ -305,9 +362,10 @@ function studentForm(id) {
       detail = null;
     })
   });
+  packHint();
 }
 
-const payOptions = (sid, cur) => '<option value="">未繳</option>' + paysOf(sid).filter(p => left(p) > 0 || p.id === cur)
+const payOptions = (sid, cur) => `<option value="">${mode(stu(sid)) === HOURS || paysOf(sid).some(byHour) ? '依時數自動計算' : '未繳'}</option>` + paysOf(sid).filter(p => left(p) > 0 || p.id === cur)
   .map(p => `<option value="${esc(p.id)}"${p.id === cur ? ' selected' : ''}>${fmt(p.date)} ${money(p.amount)}（已上 ${inPay(p).length}/${p.count}）</option>`).join('');
 function lessonForm(id, sid) {
   const old = get('lessons', id);
@@ -317,6 +375,7 @@ function lessonForm(id, sid) {
   const l = old || { studentId: first.id, date: today(), time: '19:00', hours: first.hours || 1, rate: first.rate, status: PLAN, progress: '' };
   const wasDone = old?.status === DONE;
   const people = old ? [stu(old.studentId) || { id: old.studentId, name: '未知學生' }] : list.includes(first) ? list : [first, ...list];
+  let statusTouched = false;
   const sync2 = () => {
     const done = field('status').value === DONE;
     $('#payBox').hidden = !done;
@@ -325,7 +384,7 @@ function lessonForm(id, sid) {
   };
   openForm(old ? '編輯課程' : '新增課程', `
     <label>學生<select name="studentId" ${old ? 'disabled' : ''}>${options(people, l.studentId)}</select></label>
-    <div class="two">${input('日期', 'date', l.date, 'type="date" required')}${input('時間', 'time', l.time, 'type="time"')}</div>
+    <div class="two">${input('日期', 'date', l.date, DATE)}${input('時間', 'time', l.time, 'type="time"')}</div>
     <div class="two">${input('實際時數', 'hours', l.hours, 'type="number" inputmode="decimal" min="0.01" step="any" required')}
     ${input('時薪', 'rate', l.rate, 'type="number" inputmode="decimal" min="0" step="any" required')}</div>
     <p class="sub" id="feeHint"></p>
@@ -334,6 +393,8 @@ function lessonForm(id, sid) {
     ${old ? '' : `<div id="repeatBox">${input('每週重複（共幾堂）', 'repeat', 1, 'type="number" inputmode="numeric" min="1" max="52" step="1" required')}</div>`}
     <label>上課進度<textarea name="progress" rows="3">${esc(l.progress)}</textarea></label>`, {
     change(e) {
+      if (e.target.name === 'status') statusTouched = true;
+      if (e.target.name === 'date' && !old && !statusTouched && e.target.value) field('status').value = e.target.value < today() ? DONE : PLAN; // 補登過去的課
       if (e.target.name === 'studentId') {
         const s = stu(e.target.value);
         field('rate').value = s.rate; field('hours').value = s.hours || 1;
@@ -354,15 +415,20 @@ function lessonForm(id, sid) {
   sync2();
 }
 function finishForm(id) {
-  const l = get('lessons', id), p = openPkg(l.studentId);
-  const hint = () => { $('#feeHint').textContent = `本堂費用 ${money(l.rate * (+field('hours').value || 0))}・` + (p ? `扣抵預收，第 ${inPay(p).length + 1}/${p.count} 堂` : '列為未繳'); };
-  openForm(`完成課程・${esc(stu(l.studentId)?.name || '未知學生')}`, `
-    <p class="sub">${fmt(l.date)} ${esc(l.time)}</p>
+  const l = get('lessons', id), sid = l.studentId;
+  const hint = () => {
+    const h = +field('hours').value || 0, p = openPkg(sid), b = sum(paysOf(sid).filter(byHour), x => x.hours - (book(sid).used[x.id] || 0));
+    const lack = r2(Math.max(0, h - b)), owed = r2(owedHours(sid) + lack);
+    $('#feeHint').textContent = `本堂費用 ${money(l.rate * h)}・` + (p ? `已預繳，第 ${inPay(p).length + 1}/${p.count} 堂`
+      : !lack ? `扣預付時數，剩 ${hr(b - h)} 小時` : `${b > 0 ? `預付時數不足 ${hr(lack)} 小時，` : ''}累計未繳 ${hr(owed)} 小時`);
+  };
+  openForm(`完成課程・${esc(stu(sid)?.name || '未知學生')}`, `
+    <div class="two">${input('實際日期', 'date', l.date, DATE)}${input('時間', 'time', l.time, 'type="time"')}</div>
     ${input('實際時數', 'hours', l.hours, 'type="number" inputmode="decimal" min="0.01" step="any" required')}
     <p class="sub" id="feeHint"></p>
     <label>上課進度<textarea name="progress" rows="3">${esc(l.progress)}</textarea></label>`, {
     ok: '完成', change: hint,
-    submit(f) { save('lessons', { id, hours: f.hours, progress: f.progress.trim(), status: DONE, paymentId: openPkg(l.studentId)?.id || '' }); }
+    submit(f) { save('lessons', { id, date: f.date, time: f.time, hours: f.hours, progress: f.progress.trim(), status: DONE, paymentId: openPkg(sid)?.id || '' }); }
   });
   hint();
 }
@@ -372,23 +438,48 @@ function paymentForm(id, sid) {
   const list = live('students').filter(s => !s.archived || unpaidOf(s.id).length || s.id === sid || s.id === old?.studentId);
   if (!list.length) { toast('請先新增學生'); return; }
   const first = old ? old.studentId : sid || (list.find(s => unpaidOf(s.id).length) || list[0]).id;
+  const unit0 = old ? (byHour(old) ? HOURS : PACK) : mode(stu(first)) === HOURS ? HOURS : PACK;
   let touched = !!old, checked = 0;
-  const picks = () => [...document.querySelectorAll('#picks input:checked')].map(x => x.value);
+  const who = () => stu(field('studentId').value);
+  const hourly = () => field('unit').value === HOURS;
+  const picks = () => hourly() ? [] : [...document.querySelectorAll('#picks input:checked')].map(x => x.value);
   const boxes = studentId => {
     const ls = [...(old ? inPay(old) : []), ...unpaidOf(studentId)].sort(byDate);
     return ls.map(l => `<label class="check"><input type="checkbox" value="${esc(l.id)}" ${!old || l.paymentId === old.id ? 'checked' : ''}><span class="grow">${fmt(l.date)}・${l.hours} 小時</span><span>${money(fee(l))}</span></label>`).join('') || empty('沒有未繳的課程，將全部列為預收');
   };
+  const reset = () => { // 換學生或換計算方式時帶入預設值
+    const s = who(), size = s?.packSize || 0;
+    checked = picks().length; touched = false;
+    field('count').value = Math.max(1, checked, mode(s) === PACK ? Math.ceil(size) : 0);
+    field('hours').value = (mode(s) === HOURS && size) || owedHours(s?.id) || s?.hours || 1;
+  };
   const calc = () => {
-    const ids = picks(), s = stu(field('studentId').value), rest = Math.max(0, (+field('count').value || 0) - ids.length);
-    const a = sum(ids.map(x => get('lessons', x)).filter(Boolean), fee), b = rest * (s?.rate || 0) * (s?.hours || 1);
-    if (!touched) field('amount').value = Math.round(a + b);
-    $('#payHint').textContent = `已上 ${ids.length} 堂 ${money(a)}` + (rest ? `＋剩餘 ${rest} 堂約 ${money(b)}` : '');
+    const s = who(), rate = s?.rate || 0, h = hourly();
+    $('#lessonBox').hidden = $('#countBox').hidden = h;
+    $('#hourBox').hidden = !h;
+    field('count').disabled = h; field('hours').disabled = !h;
+    let total, text;
+    if (h) {
+      const buy = +field('hours').value || 0, owed = old ? 0 : owedHours(s?.id), have = old ? 0 : book(s?.id).hours;
+      total = buy >= owed ? debt(s?.id) + (buy - owed) * rate : buy * rate;
+      text = old ? `這筆已扣 ${hr(book(old.studentId).used[old.id] || 0)} 小時`
+        : (owed ? `目前累計未繳 ${hr(owed)} 小時；` : '') + (buy >= owed ? `付款後預收剩 ${hr(have + buy - owed)} 小時` : `付款後仍欠 ${hr(owed - buy)} 小時`);
+    } else {
+      const ids = picks(), rest = Math.max(0, (+field('count').value || 0) - ids.length);
+      const a = sum(ids.map(x => get('lessons', x)).filter(Boolean), fee), b = rest * rate * (s?.hours || 1);
+      total = a + b;
+      text = `已上 ${ids.length} 堂 ${money(a)}` + (rest ? `＋預繳 ${rest} 堂約 ${money(b)}，之後這 ${rest} 堂不用再付` : '');
+    }
+    if (!touched) field('amount').value = Math.round(total);
+    $('#payHint').textContent = text;
   };
   openForm(old ? '編輯付款' : '收款', `
     <label>學生<select name="studentId" ${old ? 'disabled' : ''}>${options(old && !stu(first) ? [{ id: first, name: '未知學生' }] : list, first)}</select></label>
-    ${input('實際繳費日', 'date', old?.date || today(), 'type="date" required')}
-    <fieldset><legend class="sub">這筆付款包含的課程</legend><div id="picks">${boxes(first)}</div></fieldset>
-    <div class="two">${input('總堂數', 'count', old?.count || 1, 'type="number" inputmode="numeric" min="1" step="1" required')}
+    ${input('實際繳費日', 'date', old?.date || today(), DATE)}
+    <label>計算方式<select name="unit" ${old ? 'disabled' : ''}>${[[PACK, '按堂數（單堂或多堂）'], [HOURS, '按時數']].map(([v, t]) => `<option value="${v}"${v === unit0 ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
+    <fieldset id="lessonBox"><legend class="sub">這筆付款包含的課程</legend><div id="picks">${boxes(first)}</div></fieldset>
+    <div class="two"><div id="countBox">${input('總堂數', 'count', old?.count || 1, 'type="number" inputmode="numeric" min="1" step="1" required')}</div>
+    <div id="hourBox">${input('付款時數', 'hours', old?.hours || 1, 'type="number" inputmode="decimal" min="0.01" step="any" required')}</div>
     ${input('實收金額', 'amount', old?.amount ?? '', 'type="number" inputmode="decimal" min="0" step="any" required')}</div>
     <p class="sub" id="payHint"></p>
     ${input('備註', 'note', old?.note || '')}`, {
@@ -397,9 +488,10 @@ function paymentForm(id, sid) {
       if (t.name === 'amount') touched = true;
       if (t.name === 'studentId') {
         $('#picks').innerHTML = boxes(t.value);
-        checked = picks().length; touched = false;
-        field('count').value = Math.max(1, checked);
-      } else if (t.type === 'checkbox') {
+        field('unit').value = mode(stu(t.value)) === HOURS ? HOURS : PACK;
+      }
+      if (t.name === 'studentId' || t.name === 'unit') reset();
+      else if (t.type === 'checkbox') {
         const n = picks().length, c = +field('count').value || 0;
         field('count').value = Math.max(1, n, old ? c : n + Math.max(0, c - checked));
         checked = n;
@@ -407,9 +499,9 @@ function paymentForm(id, sid) {
       calc();
     },
     submit(f) {
-      const ids = picks();
-      if (+f.count < ids.length) { toast(`總堂數不能少於已勾選的 ${ids.length} 堂`); return false; }
-      const p = save('payments', { id, studentId: old ? old.studentId : f.studentId, date: f.date, count: f.count, amount: f.amount, note: f.note.trim() });
+      const ids = picks(), h = hourly();
+      if (!h && +f.count < ids.length) { toast(`總堂數不能少於已勾選的 ${ids.length} 堂`); return false; }
+      const p = save('payments', { id, studentId: old ? old.studentId : f.studentId, date: f.date, unit: h ? HOURS : '堂數', count: h ? 0 : f.count, hours: h ? f.hours : 0, amount: f.amount, note: f.note.trim() });
       for (const l of inPay(p)) if (!ids.includes(l.id)) save('lessons', { id: l.id, paymentId: '' });
       for (const x of ids) if (get('lessons', x) && get('lessons', x).paymentId !== p.id) save('lessons', { id: x, paymentId: p.id });
     },
@@ -418,8 +510,7 @@ function paymentForm(id, sid) {
       save('payments', { id, deleted: 1 });
     })
   });
-  checked = picks().length;
-  if (!old) field('count').value = Math.max(1, checked);
+  if (!old) reset(); else checked = picks().length;
   calc();
 }
 
@@ -490,13 +581,14 @@ const ACTS = {
 };
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
-  if (el) ACTS[el.dataset.act](el.dataset.id, el);
+  if (!el) return;
+  try { ACTS[el.dataset.act](el.dataset.id, el); } catch (err) { toast('操作失敗：' + err.message); throw err; }
 });
 $('#main').addEventListener('change', e => {
   const k = e.target.dataset.sel;
   if (k === 'filter') filter = e.target.value;
   if (k === 'year') year = e.target.value;
-  if (k) render();
+  if (k) { render.last = null; render(); }
 });
 $('#dlg').addEventListener('submit', e => {
   e.preventDefault();
