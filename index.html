@@ -27,7 +27,14 @@ main{max-width:640px;margin:auto;padding:0 16px calc(100px + env(safe-area-inset
 .row{display:flex;align-items:center;gap:10px}
 .grow{flex:1;min-width:0;overflow-wrap:anywhere}
 .open{background:none;border:0;padding:0;text-align:left}
-.dot{width:12px;height:12px;border-radius:50%;flex:none}
+.dot,.swatch i{background:color-mix(in srgb,var(--c) 32%,var(--card));border:2px solid color-mix(in srgb,var(--c) 65%,var(--card));border-radius:50%;flex:none}
+.dot{width:14px;height:14px}
+.swatches{display:grid;grid-template-columns:repeat(auto-fill,minmax(52px,1fr));gap:4px;padding-bottom:12px}
+label.swatch{position:relative;display:flex;flex-direction:column;align-items:center;gap:2px;margin:0;padding:6px 0;border-radius:10px;font-size:12px;cursor:pointer}
+label.swatch input{position:absolute;inset:0;width:100%;height:100%;min-height:0;margin:0;opacity:0;cursor:pointer}
+.swatch i{width:30px;height:30px}
+.swatch:has(:checked){background:var(--bg);color:var(--ink);font-weight:700;box-shadow:inset 0 0 0 2px var(--main)}
+.swatch:has(:focus-visible){outline:2px solid var(--ink)}
 .sub{color:var(--sub);font-size:14px}
 .warn{color:var(--warn);font-weight:600}
 .btn{border:0;border-radius:10px;background:var(--main);color:var(--on);padding:9px 14px;min-height:44px}
@@ -67,8 +74,10 @@ fieldset{border:1px solid var(--line);border-radius:12px;margin:0 0 12px;padding
 .cal .today{box-shadow:inset 0 0 0 2px var(--main)}
 .cal .sel{background:var(--main);color:var(--on)}
 .cal button{justify-content:flex-start}
-.slot{display:block;width:calc(100% - 4px);border-radius:5px;border:1px solid var(--c);background:var(--c);color:var(--t);font-size:11px;line-height:16px;font-weight:600;font-variant-numeric:tabular-nums}
-.slot.plan{background:var(--card);color:var(--ink)}
+.slot{display:flex;align-items:center;justify-content:center;gap:2px;width:calc(100% - 4px);border-radius:5px;background:color-mix(in srgb,var(--c) 32%,var(--card));color:color-mix(in srgb,var(--c) 30%,var(--ink));font-size:clamp(9px,2.8vw,12px);letter-spacing:-.2px;line-height:18px;font-weight:600;font-variant-numeric:tabular-nums}
+.slot::before,.key{content:"";box-sizing:border-box;flex:none;width:6px;height:6px;border-radius:50%;border:1.2px solid currentColor;background:currentColor}
+.slot.plan::before,.key.plan{background:transparent}
+.key{display:inline-block;width:9px;height:9px;margin-right:4px}
 #toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;z-index:9;width:max-content;max-width:90vw}
 </style>
 </head>
@@ -88,7 +97,9 @@ fieldset{border:1px solid var(--line);border-radius:12px;margin:0 0 12px;padding
 <script>
 const $ = s => document.querySelector(s);
 const T = ['students', 'lessons', 'payments'];
-const COLORS = ['#2f7d5b', '#3b6ea8', '#8a5a9e', '#a8504f', '#8a7a2c', '#3c8a94'];
+// 存的是色相，畫面上一律以柔和的淡色呈現
+const PALETTE = { '#2f7d5b': '綠', '#3b6ea8': '藍', '#8a5a9e': '紫', '#a8504f': '紅', '#8a7a2c': '橄欖', '#3c8a94': '青', '#d9822b': '橘', '#c75b8a': '粉', '#e0b02e': '黃', '#6b7785': '灰' };
+const COLORS = Object.keys(PALETTE);
 const PLAN = '預約', DONE = '完成';
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem('tutor_' + k)) || d; } catch { return d; } };
 const store = (k, v) => localStorage.setItem('tutor_' + k, JSON.stringify(v));
@@ -250,7 +261,7 @@ function toast(m) {
 }
 
 const btn = (act, id, text, cls = '') => `<button type="button" class="btn ${cls}" data-act="${act}" data-id="${esc(id)}">${text}</button>`;
-const dot = s => `<i class="dot" style="background:${esc(s?.color || '#888')}"></i>`;
+const dot = s => `<i class="dot" style="--c:${esc(s?.color || '#888888')}"></i>`;
 const empty = t => `<p class="sub">${t}</p>`;
 function lessonCard(l, cash = true) {
   const s = stu(l.studentId);
@@ -295,8 +306,6 @@ function viewHome() {
     ${calendar()}`;
 }
 const homeCard = l => lessonCard(l, false); // 首頁不顯示金額
-// 依底色深淺選黑字或白字
-const textOn = c => { const n = parseInt(String(c).slice(1), 16) || 0; return (n >> 16) * .299 + (n >> 8 & 255) * .587 + (n & 255) * .114 > 150 ? '#1b241f' : '#ffffff'; };
 function calendar() {
   const m = calMonth || today().slice(0, 7), [y, mo] = m.split('-').map(Number);
   const first = new Date(y, mo - 1, 1).getDay(), days = new Date(y, mo, 0).getDate();
@@ -306,15 +315,15 @@ function calendar() {
     const d = `${m}-${pad(i + 1)}`, ls = byDay[d] || [];
     const slots = ls.map(l => { // 已依時間排序
       const c = stu(l.studentId)?.color || '#888888';
-      return `<span class="slot${l.status === PLAN ? ' plan' : ''}" style="--c:${esc(c)};--t:${textOn(c)}">${esc(l.time || '未定')}</span>`;
+      return `<span class="slot${l.status === PLAN ? ' plan' : ''}" style="--c:${esc(c)}">${esc(l.time || '未定')}</span>`;
     }).join('');
     return `<button type="button" data-act="calDay" data-id="${d}" class="${ls.length ? 'has' : ''}${d === today() ? ' today' : ''}${d === calDay ? ' sel' : ''}" aria-pressed="${d === calDay}" aria-label="${mo}月${i + 1}日，${ls.length ? ls.map(l => `${l.time || '時間未定'} ${esc(stu(l.studentId)?.name || '未知學生')}`).join('、') : '沒有課'}">${i + 1}${slots}</button>`;
   });
   const people = [...new Set(Object.values(byDay).flat().map(l => l.studentId))].map(stu).filter(Boolean);
   const picked = calDay.startsWith(m) ? byDay[calDay] || [] : null;
   return `<div class="head"><h2>${y}年${mo}月</h2><div class="row">${btn('calMove', -1, '‹ 上個月', 'ghost')}${btn('calMove', 1, '下個月 ›', 'ghost')}</div></div>
-    <div class="card"><div class="cal">${[...'日一二三四五六'].map(w => `<span class="sub">${w}</span>`).join('')}${'<span></span>'.repeat(first)}${cells.join('')}</div>
-    <p class="sub" style="margin:10px 0 0">空心＝預約　實心＝已完成${people.map(s => `　<span style="white-space:nowrap"><i class="dot" style="display:inline-block;width:10px;height:10px;background:${esc(s.color || '#888')}"></i> ${esc(s.name)}</span>`).join(' ')}</p></div>
+    <div class="card" style="padding:12px 8px"><div class="cal">${[...'日一二三四五六'].map(w => `<span class="sub">${w}</span>`).join('')}${'<span></span>'.repeat(first)}${cells.join('')}</div>
+    <p class="sub" style="margin:10px 6px 0"><i class="key plan"></i>未上課　<i class="key"></i>已上課${people.map(s => `　<span style="white-space:nowrap"><i class="dot" style="display:inline-block;vertical-align:-2px;--c:${esc(s.color || '#888888')}"></i> ${esc(s.name)}</span>`).join(' ')}</p></div>
     ${picked ? `<h2>${fmt(calDay)}</h2>${picked.map(homeCard).join('') || empty('這天沒有課')}<div class="btns">${btn('newLessonOn', calDay, '＋ 這天新增課程', 'ghost')}</div>` : ''}`;
 }
 function studentInfo(s) {
@@ -490,7 +499,8 @@ function packHint() {
   $('#packLabel').textContent = m === HOURS ? '通常一次付幾小時' : '通常一次付幾堂';
 }
 function studentForm(id) {
-  const s = stu(id) || { name: '', rate: '', hours: 1, color: COLORS[live('students').length % COLORS.length] };
+  const s = stu(id) || { name: '', rate: '', hours: 1, color: COLORS.find(c => !live('students').some(x => x.color === c)) || COLORS[live('students').length % COLORS.length] };
+  const color = s.color || COLORS[0], colors = COLORS.includes(color) ? COLORS : [...COLORS, color];
   openForm(id ? '編輯學生' : '新增學生', `
     ${input('辨識名稱（只有你看得到）', 'name', s.name, 'required')}
     ${input('科目（學生連結會顯示）', 'subject', s.subject || '', 'placeholder="例：C語言基礎"')}
@@ -498,7 +508,7 @@ function studentForm(id) {
     ${input('每堂預設時數', 'hours', s.hours || 1, 'type="number" inputmode="decimal" min="0.01" step="any" required')}</div>
     <label>付款方式<select name="billing">${[[SINGLE, '單堂付款'], [PACK, '一次付多堂（例：3 堂）'], [HOURS, '依時數（可累計或預付，上課扣時數）']].map(([v, t]) => `<option value="${v}"${v === mode(s) ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
     <div id="packBox"><label><span id="packLabel"></span><input name="packSize" type="number" inputmode="decimal" min="0" step="any" value="${esc(s.packSize || '')}" placeholder="可不填"></label></div>
-    ${input('顏色', 'color', s.color || COLORS[0], 'type="color"')}
+    <fieldset><legend class="sub">顏色</legend><div class="swatches">${colors.map(c => `<label class="swatch"><input type="radio" name="color" value="${esc(c)}"${c === color ? ' checked' : ''}><i style="--c:${esc(c)}"></i>${PALETTE[c] || '原本'}</label>`).join('')}</div></fieldset>
     <label>備註<textarea name="note" rows="2">${esc(s.note)}</textarea></label>
     ${id ? `<label class="check"><input type="checkbox" name="archived" ${s.archived ? 'checked' : ''}>封存（不再出現在新增選單）</label>` : ''}
     ${id ? '<p class="sub">修改時薪只影響之後新增的課程。</p>' : ''}`, {
