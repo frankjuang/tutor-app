@@ -67,14 +67,14 @@ fieldset{border:1px solid var(--line);border-radius:12px;margin:0 0 12px;padding
 .head select{font-size:16px;min-height:40px;padding:6px 8px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink)}
 .scroll{max-height:min(400px,60vh);overflow-y:auto;scrollbar-width:thin;border-bottom:1px solid var(--line)}
 .scroll .card:last-child{margin-bottom:0}
-.cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px;text-align:center}
+.cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px 1px;text-align:center}
 .cal span.sub{font-size:13px;padding:4px 0}
 .cal button{border:0;background:none;border-radius:10px;min-height:48px;padding:4px 0;display:flex;flex-direction:column;align-items:center;gap:4px}
 .cal .has{background:var(--bg);font-weight:700}
-.cal .today{box-shadow:inset 0 0 0 2px var(--main)}
+.cal .today{outline:2px solid var(--main);outline-offset:-1px}
 .cal .sel{background:var(--main);color:var(--on)}
 .cal button{justify-content:flex-start}
-.slot{display:flex;align-items:center;justify-content:center;gap:2px;width:calc(100% - 4px);border-radius:5px;background:color-mix(in srgb,var(--c) 32%,var(--card));color:color-mix(in srgb,var(--c) 30%,var(--ink));font-size:clamp(9px,2.8vw,12px);letter-spacing:-.2px;line-height:18px;font-weight:600;font-variant-numeric:tabular-nums}
+.slot{display:flex;align-items:center;justify-content:center;gap:1px;width:100%;border-radius:5px;background:color-mix(in srgb,var(--c) 32%,var(--card));color:color-mix(in srgb,var(--c) 30%,var(--ink));font-size:clamp(11px,3.5vw,15px);letter-spacing:-.3px;line-height:1.7;font-weight:600;font-variant-numeric:tabular-nums}
 .slot::before,.key{content:"";box-sizing:border-box;flex:none;width:6px;height:6px;border-radius:50%;border:1.2px solid currentColor;background:currentColor}
 .slot.plan::before,.key.plan{background:transparent}
 .key{display:inline-block;width:9px;height:9px;margin-right:4px}
@@ -322,7 +322,7 @@ function calendar() {
   const people = [...new Set(Object.values(byDay).flat().map(l => l.studentId))].map(stu).filter(Boolean);
   const picked = calDay.startsWith(m) ? byDay[calDay] || [] : null;
   return `<div class="head"><h2>${y}年${mo}月</h2><div class="row">${btn('calMove', -1, '‹ 上個月', 'ghost')}${btn('calMove', 1, '下個月 ›', 'ghost')}</div></div>
-    <div class="card" style="padding:12px 8px"><div class="cal">${[...'日一二三四五六'].map(w => `<span class="sub">${w}</span>`).join('')}${'<span></span>'.repeat(first)}${cells.join('')}</div>
+    <div class="card" style="padding:12px 4px"><div class="cal">${[...'日一二三四五六'].map(w => `<span class="sub">${w}</span>`).join('')}${'<span></span>'.repeat(first)}${cells.join('')}</div>
     <p class="sub" style="margin:10px 6px 0"><i class="key plan"></i>未上課　<i class="key"></i>已上課${people.map(s => `　<span style="white-space:nowrap"><i class="dot" style="display:inline-block;vertical-align:-2px;--c:${esc(s.color || '#888888')}"></i> ${esc(s.name)}</span>`).join(' ')}</p></div>
     ${picked ? `<h2>${fmt(calDay)}</h2>${picked.map(homeCard).join('') || empty('這天沒有課')}<div class="btns">${btn('newLessonOn', calDay, '＋ 這天新增課程', 'ghost')}</div>` : ''}`;
 }
@@ -398,6 +398,8 @@ async function loadView() {
   syncing = false;
   render();
 }
+// 這台裝置登入過老師帳號才顯示返回鈕，學生的裝置不會有
+const exitBar = () => load('cfg', {}).url ? `<div class="btns">${btn('exitView', '', '‹ 返回管理', 'ghost')}</div>` : '';
 function viewReadonly() {
   const s = live('students')[0];
   if (!s) return empty(viewError ? esc(viewError) : '載入中…');
@@ -466,7 +468,7 @@ function render() {
   }
   if (VIEW) {
     $('#title').textContent = '上課紀錄';
-    const html = viewReadonly();
+    const html = exitBar() + viewReadonly();
     if (html !== render.last) $('#main').innerHTML = render.last = html;
     $('nav').hidden = true;
     return status();
@@ -782,7 +784,7 @@ const ACTS = {
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
   if (!el) return;
-  if (VIEW) { sync(); return; }
+  if (VIEW) { if (el.dataset.act === 'exitView') location.replace(location.pathname); else sync(); return; }
   try { ACTS[el.dataset.act](el.dataset.id, el); } catch (err) { toast('操作失敗：' + err.message); throw err; }
 });
 $('#main').addEventListener('change', e => {
