@@ -66,10 +66,9 @@ fieldset{border:1px solid var(--line);border-radius:12px;margin:0 0 12px;padding
 .cal .has{background:var(--bg);font-weight:700}
 .cal .today{box-shadow:inset 0 0 0 2px var(--main)}
 .cal .sel{background:var(--main);color:var(--on)}
-.marks{display:flex;gap:3px;align-items:center;min-height:10px;font-size:11px;line-height:1}
-.marks i{width:9px;height:9px;border-radius:50%;border:2px solid var(--c);background:var(--c)}
-.marks i.done{background:transparent}
-.sel .marks:not(:empty){background:var(--card);color:var(--ink);border-radius:8px;padding:2px 4px}
+.cal button{justify-content:flex-start}
+.slot{display:block;width:calc(100% - 4px);border-radius:5px;border:1px solid var(--c);background:var(--c);color:var(--t);font-size:11px;line-height:16px;font-weight:600;font-variant-numeric:tabular-nums}
+.slot.plan{background:var(--card);color:var(--ink)}
 #toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;z-index:9;width:max-content;max-width:90vw}
 </style>
 </head>
@@ -102,6 +101,7 @@ let db = VIEW ? { students: [], lessons: [], payments: [] } : load('db', { stude
 let dirty = VIEW ? {} : load('dirty', {});
 let cfg = VIEW ? { url: '', key: '' } : load('cfg', { url: '', key: '' });
 let tab = 'home', detail = null, filter = '';
+let statMonth = ''; // 總覽選的月份（01–12），空白＝全年
 let calMonth = '', calDay = ''; // 首頁月曆：顯示的月份、點選的日期
 const month = { lessons: '', viewLessons: '', viewPays: '' }; // 各清單選的年月，空白＝全部
 let syncing = false, again = false, syncError = '';
@@ -295,6 +295,8 @@ function viewHome() {
     ${calendar()}`;
 }
 const homeCard = l => lessonCard(l, false); // 首頁不顯示金額
+// 依底色深淺選黑字或白字
+const textOn = c => { const n = parseInt(String(c).slice(1), 16) || 0; return (n >> 16) * .299 + (n >> 8 & 255) * .587 + (n & 255) * .114 > 150 ? '#1b241f' : '#ffffff'; };
 function calendar() {
   const m = calMonth || today().slice(0, 7), [y, mo] = m.split('-').map(Number);
   const first = new Date(y, mo - 1, 1).getDay(), days = new Date(y, mo, 0).getDate();
@@ -302,14 +304,17 @@ function calendar() {
   for (const l of live('lessons').filter(l => l.date.startsWith(m)).sort(byDate)) (byDay[l.date] ||= []).push(l);
   const cells = Array.from({ length: days }, (_, i) => {
     const d = `${m}-${pad(i + 1)}`, ls = byDay[d] || [];
-    const marks = ls.slice(0, ls.length > 3 ? 2 : 3).map(l => `<i class="${l.status === DONE ? 'done' : ''}" style="--c:${esc(stu(l.studentId)?.color || '#888')}"></i>`).join('') + (ls.length > 3 ? `+${ls.length - 2}` : '');
-    return `<button type="button" data-act="calDay" data-id="${d}" class="${ls.length ? 'has' : ''}${d === today() ? ' today' : ''}${d === calDay ? ' sel' : ''}" aria-pressed="${d === calDay}" aria-label="${mo}月${i + 1}日，${ls.length ? ls.length + ' 堂課' : '沒有課'}">${i + 1}<span class="marks">${marks}</span></button>`;
+    const slots = ls.map(l => { // 已依時間排序
+      const c = stu(l.studentId)?.color || '#888888';
+      return `<span class="slot${l.status === PLAN ? ' plan' : ''}" style="--c:${esc(c)};--t:${textOn(c)}">${esc(l.time || '未定')}</span>`;
+    }).join('');
+    return `<button type="button" data-act="calDay" data-id="${d}" class="${ls.length ? 'has' : ''}${d === today() ? ' today' : ''}${d === calDay ? ' sel' : ''}" aria-pressed="${d === calDay}" aria-label="${mo}月${i + 1}日，${ls.length ? ls.map(l => `${l.time || '時間未定'} ${esc(stu(l.studentId)?.name || '未知學生')}`).join('、') : '沒有課'}">${i + 1}${slots}</button>`;
   });
   const people = [...new Set(Object.values(byDay).flat().map(l => l.studentId))].map(stu).filter(Boolean);
   const picked = calDay.startsWith(m) ? byDay[calDay] || [] : null;
   return `<div class="head"><h2>${y}年${mo}月</h2><div class="row">${btn('calMove', -1, '‹ 上個月', 'ghost')}${btn('calMove', 1, '下個月 ›', 'ghost')}</div></div>
     <div class="card"><div class="cal">${[...'日一二三四五六'].map(w => `<span class="sub">${w}</span>`).join('')}${'<span></span>'.repeat(first)}${cells.join('')}</div>
-    <p class="sub" style="margin:10px 0 0">● 預約　○ 已完成${people.map(s => `　<span style="white-space:nowrap"><i class="dot" style="display:inline-block;width:10px;height:10px;background:${esc(s.color || '#888')}"></i> ${esc(s.name)}</span>`).join(' ')}</p></div>
+    <p class="sub" style="margin:10px 0 0">空心＝預約　實心＝已完成${people.map(s => `　<span style="white-space:nowrap"><i class="dot" style="display:inline-block;width:10px;height:10px;background:${esc(s.color || '#888')}"></i> ${esc(s.name)}</span>`).join(' ')}</p></div>
     ${picked ? `<h2>${fmt(calDay)}</h2>${picked.map(homeCard).join('') || empty('這天沒有課')}<div class="btns">${btn('newLessonOn', calDay, '＋ 這天新增課程', 'ghost')}</div>` : ''}`;
 }
 function studentInfo(s) {
@@ -347,19 +352,22 @@ function viewLessons() {
 }
 function viewStats() {
   const years = [...new Set([year, today().slice(0, 4), ...[...live('payments'), ...live('lessons')].map(r => r.date.slice(0, 4))])].filter(Boolean).sort().reverse();
-  const pays = live('payments').filter(p => p.date.startsWith(year + '-')).sort(byDate);
-  const done = live('lessons').filter(l => l.status === DONE && l.date.startsWith(year + '-'));
-  const months = Array.from({ length: 12 }, (_, i) => sum(pays.filter(p => +p.date.slice(5, 7) === i + 1), p => p.amount));
+  const span = statMonth ? `${year}-${statMonth}` : year, word = statMonth ? `${+statMonth} 月` : '全年';
+  const yearPays = live('payments').filter(p => p.date.startsWith(year + '-'));
+  const pays = yearPays.filter(p => p.date.startsWith(span + '-')).sort(byDate);
+  const done = live('lessons').filter(l => l.status === DONE && l.date.startsWith(span + '-'));
+  const months = Array.from({ length: 12 }, (_, i) => sum(yearPays.filter(p => +p.date.slice(5, 7) === i + 1), p => p.amount));
   const max = Math.max(1, ...months);
   const people = live('students').map(s => [s, sum(pays.filter(p => p.studentId === s.id), p => p.amount)]).filter(x => x[1]).sort((a, b) => b[1] - a[1]);
-  return `<label>年度<select data-sel="year">${years.map(y => `<option${y === year ? ' selected' : ''}>${y}</option>`).join('')}</select></label>
-    <div class="stats">${stat('全年收入', money(sum(pays, p => p.amount)))}${stat('未繳總額（全部）', money(allDebt()))}
+  return `<div class="two"><label>年度<select data-sel="year">${years.map(y => `<option${y === year ? ' selected' : ''}>${y}</option>`).join('')}</select></label>
+    <label>月份<select data-sel="statMonth"><option value="">全年</option>${months.map((n, i) => `<option value="${pad(i + 1)}"${pad(i + 1) === statMonth ? ' selected' : ''}>${i + 1} 月</option>`).join('')}</select></label></div>
+    <div class="stats">${stat(word + '收入', money(sum(pays, p => p.amount)))}${stat('未繳總額（全部）', money(allDebt()))}
     ${stat('已上時數', +sum(done, l => l.hours).toFixed(2) + ' 小時')}${stat('已上堂數', done.length + ' 堂')}</div>
-    <h2>每月收入</h2><p class="sub">以實際繳費日計算</p>
-    <div class="card"><div class="bars" aria-hidden="true">${months.map((n, i) => `<div><i style="height:${n / max * 100}px"></i>${i + 1}</div>`).join('')}</div></div>
-    ${months.map((n, i) => n ? `<div class="line"><span>${i + 1} 月</span><b>${money(n)}</b></div>` : '').join('')}
-    <h2>各學生收入</h2>${people.map(([s, n]) => `<div class="line"><span>${esc(s.name)}</span><b>${money(n)}</b></div>`).join('') || empty('這一年還沒有收入')}
-    <h2>繳費明細</h2>${pays.reverse().map(p => payLine(p, stu(p.studentId)?.name || '未知學生')).join('') || empty('沒有繳費紀錄')}`;
+    <h2>${year} 年每月收入</h2><p class="sub">以實際繳費日計算</p>
+    <div class="card"><div class="bars" aria-hidden="true">${months.map((n, i) => `<div><i style="height:${n / max * 100}px${statMonth && pad(i + 1) !== statMonth ? ';opacity:.3' : ''}"></i>${i + 1}</div>`).join('')}</div></div>
+    ${months.map((n, i) => n && !statMonth ? `<div class="line"><span>${i + 1} 月</span><b>${money(n)}</b></div>` : '').join('')}
+    <h2>${word}各學生收入</h2>${people.map(([s, n]) => `<div class="line"><span>${esc(s.name)}</span><b>${money(n)}</b></div>`).join('') || empty('這段期間沒有收入')}
+    <h2>${word}繳費明細</h2>${pays.reverse().map(p => payLine(p, stu(p.studentId)?.name || '未知學生')).join('') || empty('沒有繳費紀錄')}`;
 }
 // ---------- 學生瀏覽 ----------
 let viewError = '';
@@ -414,7 +422,39 @@ function ratesOf(p) {
   const ls = lessonsOf(p.studentId).filter(l => l.status === DONE && l.paymentId === p.id || at[l.id]?.slot?.p.id === p.id || at[l.id]?.from?.some(x => x.id === p.id));
   return [...new Set(ls.length ? ls.map(l => l.rate) : [stu(p.studentId)?.rate || 0])];
 }
+// 沒有登入過、也沒有資料的裝置：只顯示提示，不顯示管理畫面
+const locked = () => !VIEW && !cfg.url && !T.some(t => db[t].length);
+function viewLocked() {
+  return `<div class="card"><h2 style="margin-top:0">無權限存取</h2>
+    <p>你沒有權限查看此頁面。</p></div>
+    <div class="btns">${btn('login', '', '老師登入', 'ghost')}</div>`;
+}
+function loginForm() {
+  openForm('老師登入', `
+    ${input('Apps Script 網址', 'url', '', 'type="url" required placeholder="https://script.google.com/macros/s/…/exec"')}
+    ${input('同步金鑰', 'key', '', 'type="password" autocomplete="off" required')}`, {
+    ok: '登入',
+    submit(f) {
+      const next = { url: f.url.trim(), key: f.key.trim() };
+      toast('確認中…');
+      fetch(next.url, { method: 'POST', body: JSON.stringify({ key: next.key, changes: {} }) })
+        .then(r => r.json()).then(out => {
+          if (!out.ok) throw new Error(out.error);
+          cfg = next; store('cfg', cfg);
+          closeForm(); render(); toast('登入成功'); sync();
+        }).catch(e => toast('登入失敗：' + (e instanceof TypeError || e instanceof SyntaxError ? '網址不正確或無法連線' : e.message)));
+      return false;
+    }
+  });
+}
 function render() {
+  const lock = locked();
+  $('nav').hidden = $('#status').hidden = lock;
+  if (lock) {
+    $('#title').textContent = '家教手帳';
+    $('#main').innerHTML = render.last = viewLocked();
+    return;
+  }
   if (VIEW) {
     $('#title').textContent = '上課紀錄';
     const html = viewReadonly();
@@ -719,6 +759,7 @@ const ACTS = {
   openLink(id) { open(viewLink(stu(id)), '_blank', 'noopener'); },
   stopLink(id) { save('students', { id, viewToken: '' }); closeForm(); render(); toast('連結已停用，同步後失效'); },
   useLessonDate(d) { field('date').value = d; field('date').dispatchEvent(new Event('input', { bubbles: true })); },
+  login() { loginForm(); },
   settings() { settingsForm(); },
   close() { closeForm(); },
   export() { exportData(); },
@@ -739,6 +780,7 @@ $('#main').addEventListener('change', e => {
   if (k === 'filter') filter = e.target.value;
   if (k === 'detail') detail = e.target.value;
   if (k === 'month') month[e.target.dataset.key] = e.target.value;
+  if (k === 'statMonth') statMonth = e.target.value;
   if (k === 'year') year = e.target.value;
   if (k) { render.last = null; render(); }
 });
