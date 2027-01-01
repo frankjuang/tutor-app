@@ -1,0 +1,191 @@
+C:\Users\renre\Work\Practice\上課紀錄管理系統<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>家教手帳</title>
+<meta name="theme-color" content="#24523f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="家教手帳">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg">
+<style>
+:root{--bg:#f7f3e9;--card:#fffdf7;--ink:#26302b;--sub:#6b746c;--line:#e2dccb;--main:#24523f;--on:#fff;--warn:#b5520f;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#161b18;--card:#202723;--ink:#ece9df;--sub:#a3aca4;--line:#343d37;--main:#8cc7a8;--on:#12221a;--warn:#f2a05e}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,"PingFang TC","Noto Sans TC",sans-serif}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+header{display:flex;justify-content:space-between;align-items:center;max-width:640px;margin:auto;padding:calc(14px + env(safe-area-inset-top)) 16px 6px}
+h1{font-size:24px;margin:0}
+h2{font-size:17px;margin:22px 0 8px}
+main{max-width:640px;margin:auto;padding:0 16px calc(100px + env(safe-area-inset-bottom))}
+.sync{border:1px solid var(--line);background:var(--card);border-radius:20px;padding:6px 12px;font-size:13px;min-height:36px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:10px}
+.row{display:flex;align-items:center;gap:10px}
+.grow{flex:1;min-width:0;overflow-wrap:anywhere}
+.open{background:none;border:0;padding:0;text-align:left}
+.dot{width:12px;height:12px;border-radius:50%;flex:none}
+.sub{color:var(--sub);font-size:14px}
+.warn{color:var(--warn);font-weight:600}
+.btn{border:0;border-radius:10px;background:var(--main);color:var(--on);padding:9px 14px;min-height:44px}
+.ghost{background:transparent;color:var(--main);border:1px solid var(--main)}
+.full{width:100%}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.stats .card{margin:0}
+.num{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+.line{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid var(--line);width:100%}
+button.line{background:none;border-width:1px 0 0;text-align:left}
+.bars{display:flex;align-items:flex-end;height:130px;gap:5px}
+.bars div{flex:1;display:flex;flex-direction:column;justify-content:flex-end;height:100%;text-align:center;font-size:11px;color:var(--sub)}
+.bars i{display:block;background:var(--main);border-radius:4px 4px 0 0}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;border:0;background:none;min-height:56px;color:var(--sub)}
+nav .on{color:var(--main);font-weight:700;box-shadow:inset 0 3px var(--main)}
+dialog{border:0;border-radius:18px;background:var(--card);color:var(--ink);width:min(94vw,480px);max-height:88dvh;overflow:auto;padding:18px}
+dialog::backdrop{background:#0008}
+dialog h2{margin-top:0}
+label{display:block;margin-bottom:12px;font-size:14px;color:var(--sub)}
+label input,label select,label textarea{display:block;width:100%;min-height:44px;margin-top:4px;padding:9px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font-size:16px}
+label.check{display:flex;align-items:center;gap:10px;color:var(--ink)}
+label.check input{width:22px;min-height:22px;margin:0;flex:none}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.two>*{min-width:0}
+fieldset{border:1px solid var(--line);border-radius:12px;margin:0 0 12px;padding:12px 12px 0}
+#toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;z-index:9;width:max-content;max-width:90vw}
+</style>
+</head>
+<body>
+<header><h1 id="title"></h1><button class="sync" id="status" data-act="settings"></button></header>
+<main id="main"></main>
+<nav>
+<button data-act="tab" data-id="home">首頁</button>
+<button data-act="tab" data-id="students">學生</button>
+<button data-act="tab" data-id="lessons">課程</button>
+<button data-act="tab" data-id="stats">總覽</button>
+</nav>
+<dialog id="dlg"></dialog>
+<div id="toast" role="status" hidden></div>
+<input type="file" id="file" accept=".json,application/json" hidden>
+
+<script>
+const $ = s => document.querySelector(s);
+const T = ['students', 'lessons', 'payments'];
+const COLORS = ['#2f7d5b', '#3b6ea8', '#8a5a9e', '#a8504f', '#8a7a2c', '#3c8a94'];
+const PLAN = '預約', DONE = '完成';
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem('tutor_' + k)) || d; } catch { return d; } };
+const store = (k, v) => localStorage.setItem('tutor_' + k, JSON.stringify(v));
+let db = load('db', { students: [], lessons: [], payments: [] });
+let dirty = load('dirty', {});
+let cfg = load('cfg', { url: '', key: '' });
+let tab = 'home', detail = null, filter = '';
+let syncing = false, again = false, syncError = '';
+let onSubmit = null, onDelete = null, onInput = null;
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const money = n => '$' + Math.round(n).toLocaleString('zh-TW');
+const pad = n => String(n).padStart(2, '0');
+const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const today = () => iso(new Date());
+const addDays = (s, n) => { const d = new Date(s + 'T12:00'); d.setDate(d.getDate() + n); return iso(d); };
+const md = s => { const p = s.split('-'); return `${+p[1]}/${+p[2]}`; };
+const fmt = s => `${md(s)}（週${'日一二三四五六'[new Date(s + 'T12:00').getDay()]}）`;
+const sum = (a, f) => a.reduce((n, x) => n + f(x), 0);
+const byDate = (a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || ''));
+let year = today().slice(0, 4);
+
+const live = t => db[t].filter(r => !r.deleted);
+const get = (t, id) => db[t].find(r => r.id === id && !r.deleted);
+const stu = id => get('students', id);
+const active = () => live('students').filter(s => !s.archived);
+const lessonsOf = id => live('lessons').filter(l => l.studentId === id).sort(byDate);
+const paysOf = id => live('payments').filter(p => p.studentId === id).sort(byDate);
+const fee = l => l.rate * l.hours;
+const inPay = p => live('lessons').filter(l => l.paymentId === p.id).sort(byDate);
+const left = p => Math.max(0, p.count - inPay(p).length);
+const openPkg = id => paysOf(id).find(p => left(p) > 0);
+const isUnpaid = l => l.status === DONE && !get('payments', l.paymentId);
+const unpaidOf = id => lessonsOf(id).filter(isUnpaid);
+
+function tag(l) {
+  if (l.status !== DONE) return '';
+  const p = get('payments', l.paymentId);
+  if (!p) return `<span class="warn">未繳 ${money(fee(l))}</span>`;
+  return `<span>${inPay(p).findIndex(x => x.id === l.id) + 1}/${p.count}</span>`;
+}
+
+function normalize(r) {
+  const o = { ...r };
+  ['rate', 'hours', 'count', 'amount', 'updated', 'deleted', 'archived'].forEach(k => { if (k in o) o[k] = Number(o[k]) || 0; });
+  const m = String(o.date || '').match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
+  if (m) o.date = `${m[1]}-${pad(+m[2])}-${pad(+m[3])}`;
+  return o;
+}
+function persist() { store('db', db); store('dirty', dirty); }
+function save(t, fields) {
+  const old = db[t].find(r => r.id === fields.id);
+  const r = normalize({ ...old, ...fields, id: fields.id || crypto.randomUUID(), updated: Math.max(Date.now(), (old?.updated || 0) + 1) });
+  if (old) db[t][db[t].indexOf(old)] = r; else db[t].push(r);
+  dirty[r.id] = t;
+  persist();
+  clearTimeout(save.timer);
+  save.timer = setTimeout(sync, 600);
+  return r;
+}
+
+async function sync() {
+  if (!cfg.url || !navigator.onLine) return status();
+  if (syncing) { again = true; return; }
+  syncing = true; status();
+  const changes = { students: [], lessons: [], payments: [] }, sent = {};
+  for (const [id, t] of Object.entries(dirty)) {
+    const r = db[t].find(x => x.id === id);
+    if (r) { changes[t].push(r); sent[id] = r.updated; }
+  }
+  try {
+    const res = await fetch(cfg.url, { method: 'POST', body: JSON.stringify({ key: cfg.key, changes }) });
+    const out = await res.json();
+    if (!out.ok) throw new Error(out.error);
+    for (const id in sent) {
+      const r = db[dirty[id]]?.find(x => x.id === id);
+      if (!r || r.updated === sent[id]) delete dirty[id];
+    }
+    for (const t of T) {
+      const keep = db[t].filter(r => dirty[r.id]), ids = new Set(keep.map(r => r.id));
+      db[t] = [...out.data[t].filter(r => !ids.has(r.id)).map(normalize), ...keep];
+    }
+    persist();
+    syncError = '';
+  } catch (e) {
+    if (syncError !== e.message) toast('同步失敗：' + e.message);
+    syncError = e.message;
+  }
+  syncing = false;
+  render();
+  if (again) { again = false; sync(); }
+}
+function status() {
+  const n = Object.keys(dirty).length;
+  $('#status').textContent = !cfg.url ? '設定同步' : syncing ? '同步中…' : !navigator.onLine ? 離線，待傳 ${n} 筆 : syncError ? '同步失敗' : n ? 待傳 ${n} 筆 : '已同步';
+}
+function toast(m) {
+  const t = $('#toast');
+  t.textContent = m; t.hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { t.hidden = true; }, 3500);
+}
+
+const btn = (act, id, text, cls = '') => `<button type="button" class="btn ${cls}" data-act="${act}" data-id="${esc(id)}">${text}</button>`;
+const dot = s => `<i class="dot" style="background:${esc(s?.color || '#888')}"></i>`;
+const empty = t => `<p class="sub">${t}</p>`;
+function lessonCard(l) {
+  const s = stu(l.studentId);
+  return `<div class="card row">${dot(s)}<button class="open grow" data-act="lesson" data-id="${esc(l.id)}">
+    <b>${esc(s?.name || '未知學生')}</b> ${tag(l)}
+    <div class="sub">${fmt(l.date)} ${esc(l.time)}・${l.hours} 小時${l.progress ? '<br>' + esc(l.progress) : ''}</div>
+    </button>${l.status === PLAN ? btn('finish', l.id, '完成') : ''}</div>`;
+}
+function studentCard(s, info, action = '') {
+  return `<div class="card
