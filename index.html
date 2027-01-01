@@ -77,9 +77,14 @@ const COLORS = ['#2f7d5b', '#3b6ea8', '#8a5a9e', '#a8504f', '#8a7a2c', '#3c8a94'
 const PLAN = '預約', DONE = '完成';
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem('tutor_' + k)) || d; } catch { return d; } };
 const store = (k, v) => localStorage.setItem('tutor_' + k, JSON.stringify(v));
-let db = load('db', { students: [], lessons: [], payments: [] });
-let dirty = load('dirty', {});
-let cfg = load('cfg', { url: '', key: '' });
+// 學生瀏覽模式：網址帶有 #view=瀏覽碼&api=後端網址。不讀寫老師存在這台裝置的資料。
+const VIEW = (() => {
+  const q = new URLSearchParams(location.hash.slice(1));
+  return q.get('view') ? { token: q.get('view'), api: q.get('api') || '' } : null;
+})();
+let db = VIEW ? { students: [], lessons: [], payments: [] } : load('db', { students: [], lessons: [], payments: [] });
+let dirty = VIEW ? {} : load('dirty', {});
+let cfg = VIEW ? { url: '', key: '' } : load('cfg', { url: '', key: '' });
 let tab = 'home', detail = null, filter = '';
 let syncing = false, again = false, syncError = '';
 let onSubmit = null, onDelete = null, onInput = null;
@@ -169,7 +174,7 @@ function normalize(r) {
   else if ('date' in o) o.date = '';
   return o;
 }
-function persist() { books = {}; store('db', db); store('dirty', dirty); }
+function persist() { books = {}; if (VIEW) return; store('db', db); store('dirty', dirty); }
 function save(t, fields) {
   const old = db[t].find(r => r.id === fields.id);
   const r = normalize({ ...old, ...fields, id: fields.id || crypto.randomUUID(), updated: Math.max(Date.now(), (old?.updated || 0) + 1) });
@@ -182,6 +187,7 @@ function save(t, fields) {
 }
 
 async function sync() {
+  if (VIEW) return loadView();
   if (!cfg.url || !navigator.onLine) return status();
   if (syncing) { again = true; return; }
   syncing = true; status();
@@ -213,6 +219,7 @@ async function sync() {
   if (again) { again = false; sync(); }
 }
 function status() {
+  if (VIEW) { $('#status').textContent = syncing ? '更新中…' : '重新整理'; return; }
   const n = Object.keys(dirty).length;
   $('#status').textContent = !cfg.url ? '設定同步' : syncing ? '同步中…' : !navigator.onLine ? `離線，待傳 ${n} 筆` : syncError ? '同步失敗' : n ? `待傳 ${n} 筆` : '已同步';
 }
@@ -239,8 +246,9 @@ function studentCard(s, info, action = '') {
     <b>${esc(s.name)}</b><div class="sub">${info}</div>
     </button>${action}</div>`;
 }
+const usage = p => byHour(p) ? `已扣 ${hr(book(p.studentId).used[p.id] || 0)}/${hr(p.hours)} 小時` : `已上 ${inPay(p).length}/${p.count} 堂`;
 const payLine = (p, name = '') => `<button class="line" data-act="payment" data-id="${esc(p.id)}">
-    <span>${name ? esc(name) + '・' : ''}${fmt(p.date)}<br><span class="sub">${byHour(p) ? `已扣 ${hr(book(p.studentId).used[p.id] || 0)}/${hr(p.hours)} 小時` : `已上 ${inPay(p).length}/${p.count} 堂`}${p.note ? '・' + esc(p.note) : ''}</span></span><b>${money(p.amount)}</b></button>`;
+    <span>${name ? esc(name) + '・' : ''}${fmt(p.date)}<br><span class="sub">${usage(p)}${p.note ? '・' + esc(p.note) : ''}</span></span><b>${money(p.amount)}</b></button>`;
 const stat = (label, value, cls = '') => `<div class="card"><div class="sub">${label}</div><div class="num ${cls}">${value}</div></div>`;
 const debt = id => sum(unpaidOf(id), due);
 const owedHours = id => r2(sum(unpaidOf(id), need));
@@ -278,7 +286,7 @@ function viewStudents() {
 }
 function viewStudent(s) {
   const d = debt(s.id);
-  return `<div class="btns">${btn('back', '', '‹ 返回', 'ghost')}${btn('editStudent', s.id, '編輯', 'ghost')}</div>
+  return `<div class="btns">${btn('back', '', '‹ 返回', 'ghost')}${btn('editStudent', s.id, '編輯', 'ghost')}${btn('share', s.id, '學生連結', 'ghost')}</div>
     <h2>${esc(s.name)}</h2><p class="sub">${mode(s)}付款・時薪 ${money(s.rate)}・每堂預設 ${s.hours || 1} 小時${s.note ? '<br>' + esc(s.note) : ''}</p>
     <div class="stats">${stat(`未繳${d ? `（${hr(owedHours(s.id))} 小時）` : ''}`, money(d), d ? 'warn' : '')}${stat('預收剩餘', credit(s.id) || '無')}</div>
     <div class="btns">${btn('newLesson', s.id, '＋ 課程')}${btn('newPayment', s.id, '＋ 收款')}</div>
@@ -310,7 +318,44 @@ function viewStats() {
     <h2>各學生收入</h2>${people.map(([s, n]) => `<div class="line"><span>${esc(s.name)}</span><b>${money(n)}</b></div>`).join('') || empty('這一年還沒有收入')}
     <h2>繳費明細</h2>${pays.reverse().map(p => payLine(p, stu(p.studentId)?.name || '未知學生')).join('') || empty('沒有繳費紀錄')}`;
 }
+// ---------- 學生瀏覽 ----------
+let viewError = '';
+async function loadView() {
+  if (syncing) return;
+  syncing = true; status();
+  try {
+    const u = new URL(VIEW.api);
+    if (u.origin !== 'https://script.google.com' && u.hostname !== 'localhost') throw new Error('連結不正確');
+    const res = await fetch(u, { method: 'POST', body: JSON.stringify({ view: VIEW.token }) });
+    const out = await res.json();
+    if (!out.ok || !out.view) throw new Error(out.error || '老師的後端尚未更新');
+    for (const t of T) db[t] = out.data[t].map(normalize);
+    persist();
+    viewError = '';
+  } catch (e) {
+    viewError = e instanceof TypeError || e instanceof SyntaxError ? '目前無法連線，請稍後再試' : e.message;
+  }
+  syncing = false;
+  render();
+}
+function viewReadonly() {
+  const s = live('students')[0];
+  if (!s) return empty(viewError ? esc(viewError) : '載入中…');
+  const d = debt(s.id), ls = lessonsOf(s.id);
+  const row = l => `<div class="card"><b>${fmt(l.date)}</b> ${tag(l)}<div class="sub">${esc(l.time)}・${l.hours} 小時・${money(fee(l))}${l.progress ? '<br>' + esc(l.progress) : ''}</div></div>`;
+  return `${viewError ? `<p class="warn">${esc(viewError)}，以下是先前載入的資料</p>` : ''}<h2>${esc(s.subject || '課程')}</h2><p class="sub">學生 ID：${esc(s.code || '')}</p>
+    <div class="stats">${stat(`未繳${d ? `（${hr(owedHours(s.id))} 小時）` : ''}`, money(d), d ? 'warn' : '')}${stat('預繳剩餘', credit(s.id) || '無')}</div>
+    <h2>預約的課程</h2>${ls.filter(l => l.status === PLAN).map(row).join('') || empty('目前沒有預約的課程')}
+    <h2>上課進度</h2>${ls.filter(l => l.status === DONE).reverse().map(row).join('') || empty('還沒有上課紀錄')}
+    <h2>繳費紀錄</h2>${paysOf(s.id).reverse().map(p => `<div class="line"><span>${fmt(p.date)}<br><span class="sub">${usage(p)}</span></span><b>${money(p.amount)}</b></div>`).join('') || empty('還沒有繳費紀錄')}`;
+}
 function render() {
+  if (VIEW) {
+    $('#title').textContent = '上課紀錄';
+    $('#main').innerHTML = viewReadonly();
+    $('nav').hidden = true;
+    return status();
+  }
   const views = { home: ['家教手帳', viewHome], students: ['學生', viewStudents], lessons: ['課程', viewLessons], stats: ['總覽', viewStats] };
   $('#title').textContent = views[tab][0];
   const html = views[tab][1]();
@@ -341,7 +386,8 @@ function packHint() {
 function studentForm(id) {
   const s = stu(id) || { name: '', rate: '', hours: 1, color: COLORS[live('students').length % COLORS.length] };
   openForm(id ? '編輯學生' : '新增學生', `
-    ${input('姓名', 'name', s.name, 'required')}
+    ${input('辨識名稱（只有你看得到）', 'name', s.name, 'required')}
+    ${input('科目（學生連結會顯示）', 'subject', s.subject || '', 'placeholder="例：C語言基礎"')}
     <div class="two">${input('時薪', 'rate', s.rate, 'type="number" inputmode="decimal" min="0" step="any" required')}
     ${input('每堂預設時數', 'hours', s.hours || 1, 'type="number" inputmode="decimal" min="0.01" step="any" required')}</div>
     <label>付款方式<select name="billing">${[[SINGLE, '單堂付款'], [PACK, '一次付多堂（例：3 堂）'], [HOURS, '依時數（可累計或預付，上課扣時數）']].map(([v, t]) => `<option value="${v}"${v === mode(s) ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
@@ -353,8 +399,8 @@ function studentForm(id) {
     change: packHint,
     submit(f) {
       const name = f.name.trim();
-      if (!name) { toast('請輸入姓名'); return false; }
-      save('students', { id, name, rate: f.rate, hours: f.hours, billing: f.billing, packSize: f.packSize, color: f.color, note: f.note.trim(), archived: f.archived ? 1 : 0 });
+      if (!name) { toast('請輸入辨識名稱'); return false; }
+      save('students', { id, name, subject: f.subject.trim(), rate: f.rate, hours: f.hours, billing: f.billing, packSize: f.packSize, color: f.color, note: f.note.trim(), archived: f.archived ? 1 : 0 });
     },
     remove: id && (() => {
       if (lessonsOf(id).length || paysOf(id).length) { toast('已有課程或繳費紀錄，請改用封存'); return false; }
@@ -532,6 +578,26 @@ function settingsForm() {
     }
   });
 }
+const viewLink = s => `${new URL('./', location.href).href.split('#')[0]}#${new URLSearchParams({ view: s.viewToken, api: cfg.url })}`;
+function shareForm(id) {
+  if (!cfg.url) { toast('請先設定同步，學生才看得到資料'); return; }
+  const s = stu(id), on = !!s.viewToken;
+  openForm('學生連結', `<p>${esc(s.name)} 可以用專屬連結查看自己的上課進度與繳費紀錄，只能看、不能修改。</p>
+    <p class="sub">學生會看到科目「${esc(s.subject || '課程')}」和學生 ID「${esc(id.slice(0, 8))}」，不會看到辨識名稱。</p>
+    ${s.subject ? '' : '<p class="warn">還沒填科目，可先到「編輯」補上。</p>'}
+    ${on ? `<label>專屬連結<textarea id="link" rows="4" readonly>${esc(viewLink(s))}</textarea></label>
+    <p class="sub">拿到連結的人就能看到這位學生的紀錄，請只傳給本人或家長。同步完成後連結才會生效。</p>
+    <div class="btns">${btn('copyLink', id, '複製連結')}${btn('openLink', id, '預覽', 'ghost')}${btn('stopLink', id, '停用連結', 'ghost')}</div>` : ''}`, {
+    ok: on ? '換一條新連結' : '建立連結',
+    submit() {
+      const token = [...crypto.getRandomValues(new Uint8Array(20))].map(b => b.toString(16).padStart(2, '0')).join('');
+      save('students', { id, viewToken: token });
+      render(); shareForm(id);
+      toast(on ? '已換新連結，舊連結同步後失效' : '已建立連結');
+      return false;
+    }
+  });
+}
 function exportData() {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' }));
@@ -570,6 +636,13 @@ const ACTS = {
   finish(id) { finishForm(id); },
   newPayment(id) { paymentForm(undefined, id); },
   payment(id) { paymentForm(id); },
+  share(id) { shareForm(id); },
+  copyLink() {
+    const el = $('#link');
+    navigator.clipboard.writeText(el.value).then(() => toast('已複製連結'), () => { el.select(); toast('無法自動複製，請長按或按 Ctrl+C'); });
+  },
+  openLink(id) { open(viewLink(stu(id)), '_blank', 'noopener'); },
+  stopLink(id) { save('students', { id, viewToken: '' }); closeForm(); render(); toast('連結已停用，同步後失效'); },
   settings() { settingsForm(); },
   close() { closeForm(); },
   export() { exportData(); },
@@ -582,6 +655,7 @@ const ACTS = {
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
   if (!el) return;
+  if (VIEW) { sync(); return; }
   try { ACTS[el.dataset.act](el.dataset.id, el); } catch (err) { toast('操作失敗：' + err.message); throw err; }
 });
 $('#main').addEventListener('change', e => {
@@ -603,7 +677,8 @@ $('#file').addEventListener('change', e => {
 addEventListener('online', sync);
 addEventListener('offline', status);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+addEventListener('hashchange', () => location.reload());
+if (!VIEW && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 render();
 sync();
 </script>
