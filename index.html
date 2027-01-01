@@ -1,4 +1,4 @@
-C:\Users\renre\Work\Practice\上課紀錄管理系統<!doctype html>
+<!doctype html>
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
@@ -91,7 +91,7 @@ const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
 const today = () => iso(new Date());
 const addDays = (s, n) => { const d = new Date(s + 'T12:00'); d.setDate(d.getDate() + n); return iso(d); };
 const md = s => { const p = s.split('-'); return `${+p[1]}/${+p[2]}`; };
-const fmt = s => `${md(s)}（週${'日一二三四五六'[new Date(s + 'T12:00').getDay()]}）`;
+const fmt = s => !s ? '日期未填' : `${md(s)}（週${'日一二三四五六'[new Date(s + 'T12:00').getDay()]}）`;
 const sum = (a, f) => a.reduce((n, x) => n + f(x), 0);
 const byDate = (a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || ''));
 let year = today().slice(0, 4);
@@ -121,6 +121,7 @@ function normalize(r) {
   ['rate', 'hours', 'count', 'amount', 'updated', 'deleted', 'archived'].forEach(k => { if (k in o) o[k] = Number(o[k]) || 0; });
   const m = String(o.date || '').match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
   if (m) o.date = `${m[1]}-${pad(+m[2])}-${pad(+m[3])}`;
+  else if ('date' in o) o.date = '';
   return o;
 }
 function persist() { store('db', db); store('dirty', dirty); }
@@ -146,7 +147,7 @@ async function sync() {
   }
   try {
     const res = await fetch(cfg.url, { method: 'POST', body: JSON.stringify({ key: cfg.key, changes }) });
-    const out = await res.json();
+    const out = await res.json().catch(() => { throw new Error('網址或部署權限不正確'); });
     if (!out.ok) throw new Error(out.error);
     for (const id in sent) {
       const r = db[dirty[id]]?.find(x => x.id === id);
@@ -168,7 +169,7 @@ async function sync() {
 }
 function status() {
   const n = Object.keys(dirty).length;
-  $('#status').textContent = !cfg.url ? '設定同步' : syncing ? '同步中…' : !navigator.onLine ? 離線，待傳 ${n} 筆 : syncError ? '同步失敗' : n ? 待傳 ${n} 筆 : '已同步';
+  $('#status').textContent = !cfg.url ? '設定同步' : syncing ? '同步中…' : !navigator.onLine ? `離線，待傳 ${n} 筆` : syncError ? '同步失敗' : n ? `待傳 ${n} 筆` : '已同步';
 }
 function toast(m) {
   const t = $('#toast');
@@ -188,4 +189,331 @@ function lessonCard(l) {
     </button>${l.status === PLAN ? btn('finish', l.id, '完成') : ''}</div>`;
 }
 function studentCard(s, info, action = '') {
-  return `<div class="card
+  return `<div class="card row">${dot(s)}<button class="open grow" data-act="student" data-id="${esc(s.id)}">
+    <b>${esc(s.name)}</b><div class="sub">${info}</div>
+    </button>${action}</div>`;
+}
+const payLine = (p, name = '') => `<button class="line" data-act="payment" data-id="${esc(p.id)}">
+    <span>${name ? esc(name) + '・' : ''}${fmt(p.date)}<br><span class="sub">已上 ${inPay(p).length}/${p.count} 堂${p.note ? '・' + esc(p.note) : ''}</span></span><b>${money(p.amount)}</b></button>`;
+const stat = (label, value, cls = '') => `<div class="card"><div class="sub">${label}</div><div class="num ${cls}">${value}</div></div>`;
+const debt = id => sum(unpaidOf(id), fee);
+const prepaid = id => sum(paysOf(id), left);
+const allDebt = () => sum(live('lessons').filter(isUnpaid), fee);
+
+// ---------- 畫面 ----------
+function viewHome() {
+  const t = today(), end = addDays(t, 7), month = t.slice(0, 7);
+  const plans = live('lessons').filter(l => l.status === PLAN).sort(byDate);
+  const late = plans.filter(l => l.date < t), soon = plans.filter(l => l.date > t && l.date <= end);
+  const now = live('lessons').filter(l => l.date === t).sort(byDate);
+  const owe = live('students').filter(s => unpaidOf(s.id).length);
+  return `<div class="stats">
+    ${stat('本月收入', money(sum(live('payments').filter(p => p.date.startsWith(month)), p => p.amount)))}
+    ${stat('未繳總額', money(allDebt()), owe.length ? 'warn' : '')}</div>
+    <div class="btns">${btn('newLesson', '', '＋ 新增課程')}${btn('newPayment', '', '＋ 收款', 'ghost')}</div>
+    ${late.length ? '<h2 class="warn">過期未完成</h2>' + late.map(lessonCard).join('') : ''}
+    <h2>今天 ${fmt(t)}</h2>${now.map(lessonCard).join('') || empty('今天沒有課')}
+    <h2>未來 7 天</h2>${soon.map(lessonCard).join('') || empty('沒有預約的課程')}
+    ${owe.length ? '<h2>待收款</h2>' + owe.map(s => studentCard(s, `${unpaidOf(s.id).length} 堂未繳・<span class="warn">${money(debt(s.id))}</span>`, btn('newPayment', s.id, '收款'))).join('') : ''}`;
+}
+function studentInfo(s) {
+  const n = prepaid(s.id), d = debt(s.id);
+  return `時薪 ${money(s.rate)}${n ? `・預收剩 ${n} 堂` : ''}${d ? `・<span class="warn">未繳 ${money(d)}</span>` : ''}`;
+}
+function viewStudents() {
+  const s = detail && stu(detail);
+  if (s) return viewStudent(s);
+  detail = null;
+  const old = live('students').filter(x => x.archived);
+  return `<div class="btns">${btn('newStudent', '', '＋ 新增學生')}</div><h2>學生</h2>
+    ${active().map(x => studentCard(x, studentInfo(x))).join('') || empty('還沒有學生，先新增一位吧')}
+    ${old.length ? '<h2>已封存</h2>' + old.map(x => studentCard(x, studentInfo(x))).join('') : ''}`;
+}
+function viewStudent(s) {
+  const d = debt(s.id);
+  return `<div class="btns">${btn('back', '', '‹ 返回', 'ghost')}${btn('editStudent', s.id, '編輯', 'ghost')}</div>
+    <h2>${esc(s.name)}</h2><p class="sub">時薪 ${money(s.rate)}・每堂預設 ${s.hours || 1} 小時${s.note ? '<br>' + esc(s.note) : ''}</p>
+    <div class="stats">${stat('未繳', money(d), d ? 'warn' : '')}${stat('預收剩餘', prepaid(s.id) + ' 堂')}</div>
+    <div class="btns">${btn('newLesson', s.id, '＋ 課程')}${btn('newPayment', s.id, '＋ 收款')}</div>
+    <h2>繳費紀錄</h2>${paysOf(s.id).reverse().map(p => payLine(p)).join('') || empty('還沒有繳費紀錄')}
+    <h2>課程紀錄</h2>${lessonsOf(s.id).reverse().map(lessonCard).join('') || empty('還沒有課程')}`;
+}
+function viewLessons() {
+  if (filter && !stu(filter)) filter = '';
+  const all = live('lessons').filter(l => !filter || l.studentId === filter).sort(byDate);
+  const plans = all.filter(l => l.status === PLAN), done = all.filter(l => l.status !== PLAN).reverse();
+  return `<div class="btns">${btn('newLesson', filter, '＋ 新增課程')}</div>
+    <label style="margin-top:14px">學生<select data-sel="filter"><option value="">全部學生</option>${options(live('students'), filter)}</select></label>
+    <h2>預約（${plans.length}）</h2>${plans.map(lessonCard).join('') || empty('沒有預約的課程')}
+    <h2>已完成（${done.length}）</h2>${done.map(lessonCard).join('') || empty('還沒有完成的課程')}`;
+}
+function viewStats() {
+  const years = [...new Set([year, today().slice(0, 4), ...[...live('payments'), ...live('lessons')].map(r => r.date.slice(0, 4))])].filter(Boolean).sort().reverse();
+  const pays = live('payments').filter(p => p.date.startsWith(year + '-')).sort(byDate);
+  const done = live('lessons').filter(l => l.status === DONE && l.date.startsWith(year + '-'));
+  const months = Array.from({ length: 12 }, (_, i) => sum(pays.filter(p => +p.date.slice(5, 7) === i + 1), p => p.amount));
+  const max = Math.max(1, ...months);
+  const people = live('students').map(s => [s, sum(pays.filter(p => p.studentId === s.id), p => p.amount)]).filter(x => x[1]).sort((a, b) => b[1] - a[1]);
+  return `<label>年度<select data-sel="year">${years.map(y => `<option${y === year ? ' selected' : ''}>${y}</option>`).join('')}</select></label>
+    <div class="stats">${stat('全年收入', money(sum(pays, p => p.amount)))}${stat('未繳總額（全部）', money(allDebt()))}
+    ${stat('已上時數', +sum(done, l => l.hours).toFixed(2) + ' 小時')}${stat('已上堂數', done.length + ' 堂')}</div>
+    <h2>每月收入</h2><p class="sub">以實際繳費日計算</p>
+    <div class="card"><div class="bars" aria-hidden="true">${months.map((n, i) => `<div><i style="height:${n / max * 100}px"></i>${i + 1}</div>`).join('')}</div></div>
+    ${months.map((n, i) => n ? `<div class="line"><span>${i + 1} 月</span><b>${money(n)}</b></div>` : '').join('')}
+    <h2>各學生收入</h2>${people.map(([s, n]) => `<div class="line"><span>${esc(s.name)}</span><b>${money(n)}</b></div>`).join('') || empty('這一年還沒有收入')}
+    <h2>繳費明細</h2>${pays.reverse().map(p => payLine(p, stu(p.studentId)?.name || '未知學生')).join('') || empty('沒有繳費紀錄')}`;
+}
+function render() {
+  const views = { home: ['家教手帳', viewHome], students: ['學生', viewStudents], lessons: ['課程', viewLessons], stats: ['總覽', viewStats] };
+  $('#title').textContent = views[tab][0];
+  $('#main').innerHTML = views[tab][1]();
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.id === tab));
+  status();
+}
+
+// ---------- 表單 ----------
+const options = (list, sel) => list.map(s => `<option value="${esc(s.id)}"${s.id === sel ? ' selected' : ''}>${esc(s.name)}</option>`).join('');
+const input = (label, name, value, attr = '') => `<label>${label}<input name="${name}" value="${esc(value)}" ${attr}></label>`;
+const field = n => $('#dlg form').elements[n];
+function openForm(title, body, { submit, remove = null, change = null, ok = '儲存' }) {
+  onSubmit = submit; onDelete = remove; onInput = change;
+  $('#dlg').innerHTML = `<form><h2>${title}</h2>${body}<div class="btns">
+    <button class="btn">${ok}</button>${btn('close', '', '取消', 'ghost')}${remove ? btn('delete', '', '刪除', 'ghost') : ''}</div></form>`;
+  if (!$('#dlg').open) $('#dlg').showModal();
+  $('#dlg').scrollTop = 0;
+}
+const closeForm = () => $('#dlg').close();
+
+function studentForm(id) {
+  const s = stu(id) || { name: '', rate: '', hours: 1, color: COLORS[live('students').length % COLORS.length] };
+  openForm(id ? '編輯學生' : '新增學生', `
+    ${input('姓名', 'name', s.name, 'required')}
+    <div class="two">${input('時薪', 'rate', s.rate, 'type="number" inputmode="decimal" min="0" step="any" required')}
+    ${input('每堂預設時數', 'hours', s.hours || 1, 'type="number" inputmode="decimal" min="0.01" step="any" required')}</div>
+    ${input('顏色', 'color', s.color || COLORS[0], 'type="color"')}
+    <label>備註<textarea name="note" rows="2">${esc(s.note)}</textarea></label>
+    ${id ? `<label class="check"><input type="checkbox" name="archived" ${s.archived ? 'checked' : ''}>封存（不再出現在新增選單）</label>` : ''}
+    ${id ? '<p class="sub">修改時薪只影響之後新增的課程。</p>' : ''}`, {
+    submit(f) {
+      const name = f.name.trim();
+      if (!name) { toast('請輸入姓名'); return false; }
+      save('students', { id, name, rate: f.rate, hours: f.hours, color: f.color, note: f.note.trim(), archived: f.archived ? 1 : 0 });
+    },
+    remove: id && (() => {
+      if (lessonsOf(id).length || paysOf(id).length) { toast('已有課程或繳費紀錄，請改用封存'); return false; }
+      save('students', { id, deleted: 1 });
+      detail = null;
+    })
+  });
+}
+
+const payOptions = (sid, cur) => '<option value="">未繳</option>' + paysOf(sid).filter(p => left(p) > 0 || p.id === cur)
+  .map(p => `<option value="${esc(p.id)}"${p.id === cur ? ' selected' : ''}>${fmt(p.date)} ${money(p.amount)}（已上 ${inPay(p).length}/${p.count}）</option>`).join('');
+function lessonForm(id, sid) {
+  const old = get('lessons', id);
+  const list = active();
+  if (!old && !list.length) { toast('請先新增學生'); return; }
+  const first = stu(sid) || list[0];
+  const l = old || { studentId: first.id, date: today(), time: '19:00', hours: first.hours || 1, rate: first.rate, status: PLAN, progress: '' };
+  const wasDone = old?.status === DONE;
+  const people = old ? [stu(old.studentId) || { id: old.studentId, name: '未知學生' }] : list.includes(first) ? list : [first, ...list];
+  const sync2 = () => {
+    const done = field('status').value === DONE;
+    $('#payBox').hidden = !done;
+    if (!old) $('#repeatBox').hidden = done;
+    $('#feeHint').textContent = `本堂費用 ${money((+field('rate').value || 0) * (+field('hours').value || 0))}`;
+  };
+  openForm(old ? '編輯課程' : '新增課程', `
+    <label>學生<select name="studentId" ${old ? 'disabled' : ''}>${options(people, l.studentId)}</select></label>
+    <div class="two">${input('日期', 'date', l.date, 'type="date" required')}${input('時間', 'time', l.time, 'type="time"')}</div>
+    <div class="two">${input('實際時數', 'hours', l.hours, 'type="number" inputmode="decimal" min="0.01" step="any" required')}
+    ${input('時薪', 'rate', l.rate, 'type="number" inputmode="decimal" min="0" step="any" required')}</div>
+    <p class="sub" id="feeHint"></p>
+    <label>狀態<select name="status">${[PLAN, DONE].map(x => `<option${x === l.status ? ' selected' : ''}>${x}</option>`).join('')}</select></label>
+    <div id="payBox"><label>對應付款<select name="paymentId">${payOptions(l.studentId, wasDone ? l.paymentId : openPkg(l.studentId)?.id)}</select></label></div>
+    ${old ? '' : `<div id="repeatBox">${input('每週重複（共幾堂）', 'repeat', 1, 'type="number" inputmode="numeric" min="1" max="52" step="1" required')}</div>`}
+    <label>上課進度<textarea name="progress" rows="3">${esc(l.progress)}</textarea></label>`, {
+    change(e) {
+      if (e.target.name === 'studentId') {
+        const s = stu(e.target.value);
+        field('rate').value = s.rate; field('hours').value = s.hours || 1;
+        field('paymentId').innerHTML = payOptions(s.id, openPkg(s.id)?.id);
+      }
+      sync2();
+    },
+    submit(f) {
+      const studentId = old ? old.studentId : f.studentId, done = f.status === DONE;
+      const rec = { studentId, date: f.date, time: f.time, hours: f.hours, rate: f.rate, status: f.status, progress: f.progress.trim(), paymentId: done ? f.paymentId : '' };
+      const p = rec.paymentId && get('payments', rec.paymentId);
+      if (p && left(p) < 1 && get('lessons', id)?.paymentId !== p.id) { toast('這筆付款的堂數已用完，請重新選擇'); return false; }
+      const n = old || done ? 1 : +f.repeat || 1;
+      for (let i = 0; i < n; i++) save('lessons', { ...rec, id, date: addDays(f.date, i * 7) });
+    },
+    remove: old && (() => { save('lessons', { id, deleted: 1, paymentId: '' }); })
+  });
+  sync2();
+}
+function finishForm(id) {
+  const l = get('lessons', id), p = openPkg(l.studentId);
+  const hint = () => { $('#feeHint').textContent = `本堂費用 ${money(l.rate * (+field('hours').value || 0))}・` + (p ? `扣抵預收，第 ${inPay(p).length + 1}/${p.count} 堂` : '列為未繳'); };
+  openForm(`完成課程・${esc(stu(l.studentId)?.name || '未知學生')}`, `
+    <p class="sub">${fmt(l.date)} ${esc(l.time)}</p>
+    ${input('實際時數', 'hours', l.hours, 'type="number" inputmode="decimal" min="0.01" step="any" required')}
+    <p class="sub" id="feeHint"></p>
+    <label>上課進度<textarea name="progress" rows="3">${esc(l.progress)}</textarea></label>`, {
+    ok: '完成', change: hint,
+    submit(f) { save('lessons', { id, hours: f.hours, progress: f.progress.trim(), status: DONE, paymentId: openPkg(l.studentId)?.id || '' }); }
+  });
+  hint();
+}
+
+function paymentForm(id, sid) {
+  const old = get('payments', id);
+  const list = live('students').filter(s => !s.archived || unpaidOf(s.id).length || s.id === sid || s.id === old?.studentId);
+  if (!list.length) { toast('請先新增學生'); return; }
+  const first = old ? old.studentId : sid || (list.find(s => unpaidOf(s.id).length) || list[0]).id;
+  let touched = !!old, checked = 0;
+  const picks = () => [...document.querySelectorAll('#picks input:checked')].map(x => x.value);
+  const boxes = studentId => {
+    const ls = [...(old ? inPay(old) : []), ...unpaidOf(studentId)].sort(byDate);
+    return ls.map(l => `<label class="check"><input type="checkbox" value="${esc(l.id)}" ${!old || l.paymentId === old.id ? 'checked' : ''}><span class="grow">${fmt(l.date)}・${l.hours} 小時</span><span>${money(fee(l))}</span></label>`).join('') || empty('沒有未繳的課程，將全部列為預收');
+  };
+  const calc = () => {
+    const ids = picks(), s = stu(field('studentId').value), rest = Math.max(0, (+field('count').value || 0) - ids.length);
+    const a = sum(ids.map(x => get('lessons', x)).filter(Boolean), fee), b = rest * (s?.rate || 0) * (s?.hours || 1);
+    if (!touched) field('amount').value = Math.round(a + b);
+    $('#payHint').textContent = `已上 ${ids.length} 堂 ${money(a)}` + (rest ? `＋剩餘 ${rest} 堂約 ${money(b)}` : '');
+  };
+  openForm(old ? '編輯付款' : '收款', `
+    <label>學生<select name="studentId" ${old ? 'disabled' : ''}>${options(old && !stu(first) ? [{ id: first, name: '未知學生' }] : list, first)}</select></label>
+    ${input('實際繳費日', 'date', old?.date || today(), 'type="date" required')}
+    <fieldset><legend class="sub">這筆付款包含的課程</legend><div id="picks">${boxes(first)}</div></fieldset>
+    <div class="two">${input('總堂數', 'count', old?.count || 1, 'type="number" inputmode="numeric" min="1" step="1" required')}
+    ${input('實收金額', 'amount', old?.amount ?? '', 'type="number" inputmode="decimal" min="0" step="any" required')}</div>
+    <p class="sub" id="payHint"></p>
+    ${input('備註', 'note', old?.note || '')}`, {
+    change(e) {
+      const t = e.target;
+      if (t.name === 'amount') touched = true;
+      if (t.name === 'studentId') {
+        $('#picks').innerHTML = boxes(t.value);
+        checked = picks().length; touched = false;
+        field('count').value = Math.max(1, checked);
+      } else if (t.type === 'checkbox') {
+        const n = picks().length, c = +field('count').value || 0;
+        field('count').value = Math.max(1, n, old ? c : n + Math.max(0, c - checked));
+        checked = n;
+      }
+      calc();
+    },
+    submit(f) {
+      const ids = picks();
+      if (+f.count < ids.length) { toast(`總堂數不能少於已勾選的 ${ids.length} 堂`); return false; }
+      const p = save('payments', { id, studentId: old ? old.studentId : f.studentId, date: f.date, count: f.count, amount: f.amount, note: f.note.trim() });
+      for (const l of inPay(p)) if (!ids.includes(l.id)) save('lessons', { id: l.id, paymentId: '' });
+      for (const x of ids) if (get('lessons', x) && get('lessons', x).paymentId !== p.id) save('lessons', { id: x, paymentId: p.id });
+    },
+    remove: old && (() => {
+      for (const l of inPay(old)) save('lessons', { id: l.id, paymentId: '' });
+      save('payments', { id, deleted: 1 });
+    })
+  });
+  checked = picks().length;
+  if (!old) field('count').value = Math.max(1, checked);
+  calc();
+}
+
+function settingsForm() {
+  openForm('同步與備份', `
+    ${input('Apps Script 網址', 'url', cfg.url, 'type="url" placeholder="https://script.google.com/macros/s/…/exec"')}
+    ${input('同步金鑰', 'key', cfg.key, 'type="password" autocomplete="off"')}
+    ${syncError ? `<p class="warn">上次同步失敗：${esc(syncError)}</p>` : ''}
+    <div class="btns" style="margin-bottom:14px">${btn('export', '', '匯出備份', 'ghost')}${btn('import', '', '匯入備份', 'ghost')}</div>
+    <p class="sub">沒有設定同步時，資料只存在這台裝置。</p>`, {
+    ok: '儲存並同步',
+    submit(f) {
+      const url = f.url.trim();
+      if (url && url !== cfg.url) for (const t of T) for (const r of db[t]) dirty[r.id] = t;
+      cfg = { url, key: f.key.trim() };
+      store('cfg', cfg); persist();
+      syncError = '';
+      sync();
+    }
+  });
+}
+function exportData() {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' }));
+  a.download = `家教手帳-${today()}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+async function importData(file) {
+  try {
+    const data = JSON.parse(await file.text());
+    if (!T.every(t => Array.isArray(data?.[t]))) throw 0;
+    const ok = (t, r) => r && typeof r.id === 'string' && r.id && (r.deleted || t === 'students' || /^\d{4}-\d\d-\d\d$/.test(r.date));
+    let n = 0;
+    for (const t of T) for (const raw of data[t]) {
+      const r = raw && normalize(raw);
+      if (!ok(t, r)) continue;
+      const i = db[t].findIndex(x => x.id === r.id);
+      if (i >= 0 && (db[t][i].updated || 0) >= (r.updated || 0)) continue;
+      if (i >= 0) db[t][i] = r; else db[t].push(r);
+      dirty[r.id] = t; n++;
+    }
+    persist(); closeForm(); render(); sync();
+    toast(`已匯入 ${n} 筆（較舊或相同的資料略過）`);
+  } catch { toast('無法讀取，請選擇家教手帳匯出的備份檔'); }
+}
+
+// ---------- 事件 ----------
+const ACTS = {
+  tab(id) { tab = id; detail = null; render(); scrollTo(0, 0); },
+  back() { detail = null; render(); scrollTo(0, 0); },
+  student(id) { tab = 'students'; detail = id; render(); scrollTo(0, 0); },
+  newStudent() { studentForm(); },
+  editStudent(id) { studentForm(id); },
+  newLesson(id) { lessonForm(undefined, id); },
+  lesson(id) { lessonForm(id); },
+  finish(id) { finishForm(id); },
+  newPayment(id) { paymentForm(undefined, id); },
+  payment(id) { paymentForm(id); },
+  settings() { settingsForm(); },
+  close() { closeForm(); },
+  export() { exportData(); },
+  import() { $('#file').click(); },
+  delete(_, el) {
+    if (!el.dataset.sure) { el.dataset.sure = 1; el.textContent = '再按一次確認刪除'; return; }
+    if (onDelete() !== false) { closeForm(); render(); toast('已刪除'); }
+  }
+};
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]');
+  if (el) ACTS[el.dataset.act](el.dataset.id, el);
+});
+$('#main').addEventListener('change', e => {
+  const k = e.target.dataset.sel;
+  if (k === 'filter') filter = e.target.value;
+  if (k === 'year') year = e.target.value;
+  if (k) render();
+});
+$('#dlg').addEventListener('submit', e => {
+  e.preventDefault();
+  if (onSubmit(Object.fromEntries(new FormData(e.target))) !== false) { closeForm(); render(); }
+});
+$('#dlg').addEventListener('input', e => onInput?.(e));
+$('#file').addEventListener('change', e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (f) importData(f);
+});
+addEventListener('online', sync);
+addEventListener('offline', status);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+render();
+sync();
+</script>
+</body>
+</html>
