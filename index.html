@@ -375,8 +375,8 @@ function viewStats() {
     <h2>${year} 年每月收入</h2><p class="sub">以實際繳費日計算</p>
     <div class="card"><div class="bars" aria-hidden="true">${months.map((n, i) => `<div><i style="height:${n / max * 100}px${statMonth && pad(i + 1) !== statMonth ? ';opacity:.3' : ''}"></i>${i + 1}</div>`).join('')}</div></div>
     ${months.map((n, i) => n && !statMonth ? `<div class="line"><span>${i + 1} 月</span><b>${money(n)}</b></div>` : '').join('')}
-    <h2>${word}各學生收入</h2>${people.map(([s, n]) => `<div class="line"><span>${esc(s.name)}</span><b>${money(n)}</b></div>`).join('') || empty('這段期間沒有收入')}
-    <h2>${word}繳費明細</h2>${pays.reverse().map(p => payLine(p, stu(p.studentId)?.name || '未知學生')).join('') || empty('沒有繳費紀錄')}`;
+    <h2>${word}各學生收入（${people.length}）</h2>${people.length ? scroller('各學生收入', people.map(([s, n]) => `<div class="line"><span>${esc(s.name)}</span><b>${money(n)}</b></div>`).join('')) : empty('這段期間沒有收入')}
+    <h2>${word}繳費明細（${pays.length}）</h2>${pays.length ? scroller('繳費明細', pays.reverse().map(p => payLine(p, stu(p.studentId)?.name || '未知學生')).join('')) : empty('沒有繳費紀錄')}`;
 }
 // ---------- 學生瀏覽 ----------
 let viewError = '';
